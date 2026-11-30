@@ -396,7 +396,7 @@ impl App {
         for project in self.catalog.projects.iter().filter(|project| project.game.is_some() || project.series == Series::Retro) {
             let slot: Slot<Result<crate::patch::Offers, String>> = Arc::default();
             self.offers.insert(project.id.clone(), slot.clone());
-            let (id, token, context) = (project.id.clone(), token.clone(), context.clone());
+            let (id, token, context) = (project.game.map(|game| game.project).unwrap_or(&project.id).to_string(), token.clone(), context.clone());
             std::thread::spawn(move || {
                 *slot.lock().unwrap() = Some(crate::patch::offers(&id, token.as_deref()));
                 context.request_repaint();
