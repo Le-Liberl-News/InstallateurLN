@@ -28,6 +28,17 @@ pub struct Game {
 
 pub const GAMES: &[Game] = &[
     Game {
+        project: "cold-steel-1",
+        name: "Trails of Cold Steel",
+        steam_id: 538680,
+        gog_id: 2029703882,
+        steam_folder: "Trails of Cold Steel",
+        exe: "ed8.exe",
+        marker: "ed8.exe",
+        old_patch: &[],
+        voices: false,
+    },
+    Game {
         project: "sky-fc",
         name: "Trails in the Sky FC",
         steam_id: 251150,

@@ -535,7 +535,7 @@ fn action_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &The
 }
 
 fn translation_progress(app: &App, ui: &mut egui::Ui, project: &Project, theme: &Theme) {
-    let translation = app.translation_progress.lock().unwrap().as_ref().and_then(|items| items.get(&project.id)).cloned();
+    let translation = app.translation_progress.lock().unwrap().as_ref().and_then(|items| items.get(project.game.map(|game| game.project).unwrap_or(&project.id))).cloned();
     if let Some(translation) = translation.filter(|value| value.total > 0 && !crate::catalog::fold(&project.status_label).contains("termine")) {
         ui.add_space(12.0);
         let fraction = (translation.done as f32 / translation.total as f32).clamp(0.0, 1.0);

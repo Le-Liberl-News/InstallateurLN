@@ -241,7 +241,7 @@ fn project(id: &str, item: &Value) -> Project {
             .map(str::to_string)
             .or_else(|| (id == "dolce-traccia").then(|| format!("{SITE}/aventure/dolce-traccia/"))),
         steam_id: known.map(|(_, _, steam, _)| *steam).filter(|steam| *steam != 0),
-        game: GAMES.iter().find(|game| game.project == id),
+        game: GAMES.iter().find(|game| game.project == id || (id == "sen_1" && game.project == "cold-steel-1")),
         sheet,
         downloads: item.get("downloads").and_then(Value::as_u64),
         keywords,
