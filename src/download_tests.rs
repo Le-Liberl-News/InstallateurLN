@@ -57,7 +57,7 @@ fn unrecognised_game_files_are_named_before_anything_is_downloaded() {
         "f".repeat(63)
     );
     std::fs::write(kit.join("patch.json"), manifest).unwrap();
-    let game = crate::games::GAMES.iter().find(|game| game.project == "sky-fc").unwrap();
+    let game = fc_game();
     let error = patch::install(game, &folder, &patch::Source::Folder(kit), &Default::default()).unwrap_err();
     assert!(error.starts_with("Version du jeu non prise en charge"), "{error}");
     assert!(error.contains("• ed6_win.exe") && !error.contains("ED6_DT01.dat"), "{error}");
@@ -88,7 +88,7 @@ fn the_version_of_the_players_game_is_picked_among_the_variants() {
         r#"{{"version":"test","files":[{{"file":"ed6_win.exe","original_sha256":"{steam}","patched_sha256":"{steam_fr}","delta":"deltas/steam.xdelta","variants":[{{"version":"2021-07","original_sha256":"{old}","patched_sha256":"{old_fr}","delta":"deltas/old.xdelta"}}]}}]}}"#
     );
     std::fs::write(kit.join("patch.json"), manifest).unwrap();
-    let game = crate::games::GAMES.iter().find(|game| game.project == "sky-fc").unwrap();
+    let game = fc_game();
     let source = patch::Source::Folder(kit);
     patch::install(game, &folder, &source, &Default::default()).unwrap();
     assert_eq!(std::fs::read(folder.join("ed6_win.exe")).unwrap(), b"ancien exe, juillet 2021");
@@ -97,4 +97,15 @@ fn the_version_of_the_players_game_is_picked_among_the_variants() {
     patch::install(game, &folder, &source, &Default::default()).unwrap();
     assert_eq!(std::fs::read(folder.join("ed6_win.exe")).unwrap(), b"ancien exe, juillet 2021");
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+
+/// FC as the site's catalogue describes it (api/launcher.php "games").
+fn fc_game() -> &'static crate::games::Game {
+    let launcher = serde_json::json!({"games": [{
+        "catalogue": "sky-fc", "project": "sky-fc", "name": "Trails in the Sky FC", "steam_id": 251150,
+        "gog_id": 1207665083u64, "steam_folder": "Trails in the Sky FC", "exe": "ed6_win_DX9.exe",
+        "marker": "ED6_DT01.dir", "old_patch": ["dinput8.dll", "data_fr", "icudt71.dll", "icuuc71.dll"], "voices": true
+    }]});
+    crate::games::from_catalogue(&launcher)[0]
 }

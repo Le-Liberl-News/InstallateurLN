@@ -1,9 +1,9 @@
 //! What the installer shows: the site's public catalogue and articles
 //! (/api/launcher.php, else the copy in the executable), each project with its
 //! sheet (description, credits: the site's project page) and, when the installer
-//! can patch it, its game (games::GAMES).
+//! can patch it, its game (the catalogue's "games").
 
-use crate::games::{self, GAMES, Game, Sheet};
+use crate::games::{self, Game, Sheet};
 use serde_json::Value;
 
 pub const SITE: &str = "https://leliberlnews.fr";
@@ -166,6 +166,8 @@ const ART_FOCUS: &[(&str, f32)] = &[("sky-3rd", 0.68), ("zero", 0.62), ("sen_1",
 pub struct Catalog {
     pub projects: Vec<Project>,
     pub articles: Vec<Article>,
+    /// The games the installer patches (api/launcher.php "games").
+    pub games: Vec<&'static Game>,
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -174,22 +176,30 @@ fn text(value: &Value, key: &str) -> String {
 
 /// The catalogue from the launcher JSON.
 pub fn build(launcher: &Value) -> Catalog {
+    let games = games::from_catalogue(launcher);
     let mut projects: Vec<Project> = launcher
         .get("projects")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .map(|item| project(&text(item, "id"), item))
+        .map(|item| project(&text(item, "id"), item, &games))
         .collect();
-    // The 3rd has no public page yet but the installer patches it: after SC.
-    if !projects.iter().any(|project| project.id == "sky-3rd") {
-        let third = serde_json::json!({
-            "id": "sky-3rd", "title": "Trails in the Sky the 3rd", "platform": "PC", "year": "2007",
+    // A game without a public page yet (the 3rd): shown from its name, after the game it follows.
+    for game in games.iter().filter(|game| game.catalogue.is_none()) {
+        if projects.iter().any(|project| project.id == game.project) {
+            continue;
+        }
+        let item = serde_json::json!({
+            "id": game.project, "title": game.name, "platform": "PC",
             "developer": "Nihon Falcom", "status_label": "Version de test", "images": [],
             "page": format!("{SITE}/projects.php"),
         });
-        let at = projects.iter().position(|project| project.id == "sky-sc").map(|index| index + 1).unwrap_or(projects.len());
-        projects.insert(at, project("sky-3rd", &third));
+        let at = game
+            .after
+            .and_then(|after| projects.iter().position(|project| project.id == after))
+            .map(|index| index + 1)
+            .unwrap_or(projects.len());
+        projects.insert(at, project(game.project, &item, &games));
     }
     let articles = launcher
         .get("articles")
@@ -205,10 +215,10 @@ pub fn build(launcher: &Value) -> Catalog {
             url: text(item, "url"),
         })
         .collect();
-    Catalog { projects, articles }
+    Catalog { projects, articles, games }
 }
 
-fn project(id: &str, item: &Value) -> Project {
+fn project(id: &str, item: &Value, games: &[&'static Game]) -> Project {
     let known = KNOWN.iter().find(|(key, ..)| *key == id);
     let title = text(item, "title").trim_start_matches("The Legend of Heroes:").trim().to_string();
     let platform = text(item, "platform");
@@ -241,11 +251,7 @@ fn project(id: &str, item: &Value) -> Project {
             .map(str::to_string)
             .or_else(|| (id == "dolce-traccia").then(|| format!("{SITE}/aventure/dolce-traccia/"))),
         steam_id: known.map(|(_, _, steam, _)| *steam).filter(|steam| *steam != 0),
-        game: GAMES.iter().find(|game| {
-            game.project == id
-                || (id == "sen_1" && game.project == "cold-steel-1")
-                || (id == "zero" && game.project == "trails-zero")
-        }),
+        game: games.iter().copied().find(|game| game.catalogue == Some(id) || game.project == id),
         sheet,
         downloads: item.get("downloads").and_then(Value::as_u64),
         keywords,
@@ -273,7 +279,14 @@ pub fn fetch() -> Option<Catalog> {
         serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
     };
     // LN_LAUNCHER_URL: a local site, to try a catalogue before it is online.
-    let launcher = get(&std::env::var("LN_LAUNCHER_URL").unwrap_or_else(|_| LAUNCHER_URL.to_string()))?;
+    let mut launcher = get(&std::env::var("LN_LAUNCHER_URL").unwrap_or_else(|_| LAUNCHER_URL.to_string()))?;
+    // A site that does not list its games yet: the bundled ones, rather than none.
+    if launcher.get("games").is_none() {
+        let bundled: Value = serde_json::from_str(include_str!("../assets/launcher.json")).unwrap_or_default();
+        if let (Some(object), Some(games)) = (launcher.as_object_mut(), bundled.get("games")) {
+            object.insert("games".to_string(), games.clone());
+        }
+    }
     Some(build(&launcher))
 }
 
@@ -296,4 +309,21 @@ pub fn grouped(count: u64) -> String {
         out.push(digit);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    /// The games come from the catalogue: no list in the installer.
+    #[test]
+    fn bundled_catalogue_links_its_games() {
+        let catalog = super::bundled();
+        let game_of = |id: &str| catalog.projects.iter().find(|project| project.id == id).and_then(|project| project.game);
+        assert_eq!(game_of("zero").map(|game| game.project), Some("trails-zero"));
+        assert_eq!(game_of("sen_1").map(|game| game.exe), Some("ed8.exe"));
+        let ids: Vec<&str> = catalog.projects.iter().map(|project| project.id.as_str()).collect();
+        let sc = ids.iter().position(|id| *id == "sky-sc").unwrap();
+        assert_eq!(ids[sc + 1], "sky-3rd");
+        assert!(game_of("sky-3rd").is_some_and(|game| game.voices));
+        assert!(game_of("dolce-traccia").is_none());
+    }
 }

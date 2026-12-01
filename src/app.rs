@@ -13,6 +13,7 @@
 
 use crate::catalog::{self, Catalog, Project, Series};
 use crate::detect::{self, Store};
+use crate::games::Game;
 use crate::images::Images;
 use crate::motion::{self, Icon, SLANT, alpha, clamp01, ease_in_out, ease_out, ease_out_quint, fill, lerp, mix, mix_theme, slanted};
 use crate::patch::{self, Installed, Release, Shared, Source};
@@ -229,35 +230,16 @@ impl App {
                 }
             });
         }
-        let games = crate::games::GAMES
-            .iter()
-            .map(|game| {
-                let folder = detect::find(game);
-                let installed = folder.as_ref().map(|(path, _)| patch::installed(game, path)).unwrap_or(Installed::Nothing);
-                let interrupted = folder.as_ref().is_some_and(|(path, _)| patch::interrupted(path));
-                let release: Slot<Result<Option<Release>, String>> = Arc::default();
-                let source = Source::for_game(game);
-                if let Source::Folder(folder) = &source {
-                    *release.lock().unwrap() = Some(patch::folder_release(folder));
-                }
-                (game.project, GameState { folder, installed, release, source, interrupted })
-            })
-            .collect();
-        let voices = crate::games::GAMES
-            .iter()
-            .filter(|game| game.voices)
-            .map(|game| {
-                let slot: Slot<Result<Option<crate::voices::VoiceRelease>, String>> = Arc::default();
-                let (inner, context) = (slot.clone(), context.clone());
-                std::thread::spawn(move || {
-                    *inner.lock().unwrap() = Some(crate::voices::release(game.project));
-                    context.request_repaint();
-                });
-                (game.project, slot)
-            })
-            .collect();
         let themes = Themes::load();
         let catalog = catalog::bundled();
+        let games: HashMap<&'static str, GameState> =
+            catalog.games.iter().map(|game| (game.project, Self::game_state(game))).collect();
+        let voices = catalog
+            .games
+            .iter()
+            .filter(|game| game.voices)
+            .map(|game| (game.project, Self::voice_slot(game, &context)))
+            .collect();
         let retro: HashMap<String, Slot<Result<crate::retro::Recipe, String>>> = HashMap::new();
         let from_theme = themes.of(catalog.projects.first().map(|project| project.id.as_str()).unwrap_or("default"));
         let mut app = App {
@@ -591,6 +573,30 @@ impl App {
         }
     }
 
+    /// Where a game is on this computer, what is installed there, and the release it would get.
+    fn game_state(game: &'static Game) -> GameState {
+        let folder = detect::find(game);
+        let installed = folder.as_ref().map(|(path, _)| patch::installed(game, path)).unwrap_or(Installed::Nothing);
+        let interrupted = folder.as_ref().is_some_and(|(path, _)| patch::interrupted(path));
+        let release: Slot<Result<Option<Release>, String>> = Arc::default();
+        let source = Source::for_game(game);
+        if let Source::Folder(folder) = &source {
+            *release.lock().unwrap() = Some(patch::folder_release(folder));
+        }
+        GameState { folder, installed, release, source, interrupted }
+    }
+
+    /// Its voices' release, asked in the background.
+    fn voice_slot(game: &'static Game, context: &egui::Context) -> Slot<Result<Option<crate::voices::VoiceRelease>, String>> {
+        let slot: Slot<Result<Option<crate::voices::VoiceRelease>, String>> = Arc::default();
+        let (inner, context) = (slot.clone(), context.clone());
+        std::thread::spawn(move || {
+            *inner.lock().unwrap() = Some(crate::voices::release(game.project));
+            context.request_repaint();
+        });
+        slot
+    }
+
     pub fn voice_release(&self, project: &Project) -> Option<Result<Option<crate::voices::VoiceRelease>, String>> {
         project.game.and_then(|game| self.voices.get(game.project)).and_then(|slot| slot.lock().unwrap().clone())
     }
@@ -600,6 +606,15 @@ impl App {
             let selected = self.catalog.projects.get(self.selected).map(|project| project.id.clone());
             let page_id = self.page.as_ref().and_then(|page| self.catalog.projects.get(page.project)).map(|project| project.id.clone());
             self.catalog = catalog;
+            // A game the bundled catalogue did not know (added on the site): found on this computer now.
+            for game in self.catalog.games.clone() {
+                if !self.games.contains_key(game.project) {
+                    self.games.insert(game.project, Self::game_state(game));
+                }
+                if game.voices && !self.voices.contains_key(game.project) {
+                    self.voices.insert(game.project, Self::voice_slot(game, context));
+                }
+            }
             let find = |id: &Option<String>, catalog: &Catalog| id.as_ref().and_then(|id| catalog.projects.iter().position(|project| &project.id == id));
             self.selected = find(&selected, &self.catalog).unwrap_or(0);
             self.previous = self.selected;

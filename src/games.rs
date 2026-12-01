@@ -4,10 +4,17 @@
 use serde_json::Value;
 
 /// A game the installer knows how to patch: the platform project that
-/// publishes its patch and how to find it on disk.
+/// publishes its patch and how to find it on disk. The site's catalogue lists
+/// them (api/launcher.php "games", app/InstallerGames.php): a new game needs
+/// no new installer.
+#[derive(PartialEq)]
 pub struct Game {
     /// Platform project (plateforme/api/patch.php?project=…).
     pub project: &'static str,
+    /// The catalogue's id of its page; None when it has none yet (the 3rd):
+    /// it is shown from its name, after the game `after`.
+    pub catalogue: Option<&'static str>,
+    pub after: Option<&'static str>,
     /// Its name (dialogs).
     pub name: &'static str,
     pub steam_id: u32,
@@ -26,64 +33,66 @@ pub struct Game {
     pub voices: bool,
 }
 
-pub const GAMES: &[Game] = &[
-    Game {
-        project: "trails-zero",
-        name: "Trails from Zero",
-        steam_id: 1668510,
-        gog_id: 0, // no GOG version known yet
-        steam_folder: "Trails from Zero",
-        exe: "zero.exe",
-        marker: "zero.exe",
-        old_patch: &[],
-        voices: false,
-    },
-    Game {
-        project: "cold-steel-1",
-        name: "Trails of Cold Steel",
-        steam_id: 538680,
-        gog_id: 2029703882,
-        steam_folder: "Trails of Cold Steel",
-        exe: "ed8.exe",
-        marker: "ed8.exe",
-        old_patch: &[],
-        voices: false,
-    },
-    Game {
-        project: "sky-fc",
-        name: "Trails in the Sky FC",
-        steam_id: 251150,
-        gog_id: 1207665083,
-        steam_folder: "Trails in the Sky FC",
-        exe: "ed6_win_DX9.exe",
-        marker: "ED6_DT01.dir",
-        old_patch: &["dinput8.dll", "data_fr", "icudt71.dll", "icuuc71.dll"],
-        voices: true,
-    },
-    Game {
-        project: "sky-sc",
-        name: "Trails in the Sky SC",
-        steam_id: 251290,
-        gog_id: 0, // no GOG version known yet
+/// Every game read so far, one per project: a game lives as long as the
+/// installer (a handful, read again only when the site changes one).
+fn registry() -> &'static std::sync::Mutex<Vec<&'static Game>> {
+    static REGISTRY: std::sync::OnceLock<std::sync::Mutex<Vec<&'static Game>>> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(Default::default)
+}
 
-        steam_folder: "Trails in the Sky SC",
-        exe: "ed6_win2_DX9.exe",
-        marker: "ED6_DT21.dir",
-        old_patch: &[],
-        voices: true,
-    },
-    Game {
-        project: "sky-3rd",
-        name: "Trails in the Sky The 3rd",
-        steam_id: 436670,
-        gog_id: 1797747105,
-        steam_folder: "Trails in the Sky the 3rd",
-        exe: "ed6_win3_DX9.exe",
-        marker: "ed6_win3_DX9.exe",
-        old_patch: &[],
-        voices: true,
-    },
-];
+fn leak(text: &str) -> &'static str {
+    Box::leak(text.to_string().into_boxed_str())
+}
+
+/// The games of a catalogue (its "games"), in its order.
+pub fn from_catalogue(launcher: &Value) -> Vec<&'static Game> {
+    let mut games = Vec::new();
+    for item in launcher.get("games").and_then(Value::as_array).into_iter().flatten() {
+        let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let project = text("project");
+        let exe = text("exe");
+        if project.is_empty() || exe.is_empty() {
+            continue;
+        }
+        let optional = |key: &str| Some(text(key)).filter(|value| !value.is_empty());
+        let old_patch: Vec<String> = item
+            .get("old_patch")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        let candidate = Game {
+            project: leak(&project),
+            catalogue: optional("catalogue").map(|value| leak(&value)),
+            after: optional("after").map(|value| leak(&value)),
+            name: leak(&text("name")),
+            steam_id: item.get("steam_id").and_then(Value::as_u64).unwrap_or(0) as u32,
+            gog_id: item.get("gog_id").and_then(Value::as_u64).unwrap_or(0),
+            steam_folder: leak(&text("steam_folder")),
+            marker: leak(&optional("marker").unwrap_or_else(|| exe.clone())),
+            exe: leak(&exe),
+            old_patch: Box::leak(old_patch.iter().map(|file| leak(file)).collect::<Vec<_>>().into_boxed_slice()),
+            voices: item.get("voices").and_then(Value::as_bool).unwrap_or(false),
+        };
+        let mut known = registry().lock().unwrap();
+        let game = match known.iter().position(|game| game.project == candidate.project) {
+            Some(index) if *known[index] == candidate => known[index],
+            Some(index) => {
+                known[index] = Box::leak(Box::new(candidate));
+                known[index]
+            }
+            None => {
+                let game: &'static Game = Box::leak(Box::new(candidate));
+                known.push(game);
+                game
+            }
+        };
+        games.push(game);
+    }
+    games
+}
 
 /// What the site's project page says of a game (api/launcher.php).
 #[derive(Clone, Default)]
