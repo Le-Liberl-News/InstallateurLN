@@ -109,3 +109,29 @@ fn fc_game() -> &'static crate::games::Game {
     }]});
     crate::games::from_catalogue(&launcher)[0]
 }
+
+/// Zero's whole test kit on a copy of its English files (LN_ZERO_GAME, LN_ZERO_KIT, LN_ZERO_COPY): how long installing takes.
+#[test]
+#[ignore]
+fn zero_kit_installs_on_a_copy() {
+    let (Ok(game_dir), Ok(kit), Ok(copy)) = (std::env::var("LN_ZERO_GAME"), std::env::var("LN_ZERO_KIT"), std::env::var("LN_ZERO_COPY")) else { return };
+    let copy = std::path::PathBuf::from(copy);
+    for part in ["data/scena_us", "data/text_us", "data/battle_us/dat", "data/system_us/fontdat"] {
+        let from = std::path::Path::new(&game_dir).join(part);
+        let to = copy.join(part);
+        std::fs::create_dir_all(&to).unwrap();
+        for entry in std::fs::read_dir(&from).unwrap().flatten() {
+            if entry.path().is_file() {
+                std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+    std::fs::write(copy.join("zero.exe"), b"").unwrap();
+    let launcher = serde_json::json!({"games": [{"catalogue": "zero", "project": "trails-zero", "name": "Trails from Zero",
+        "steam_id": 1668510, "steam_folder": "Trails from Zero", "exe": "zero.exe", "marker": "zero.exe"}]});
+    let game = crate::games::from_catalogue(&launcher)[0];
+    let started = std::time::Instant::now();
+    let result = patch::install(game, &copy, &patch::Source::Folder(std::path::PathBuf::from(kit)), &Default::default());
+    eprintln!("installation : {:?} en {:.1} s", result.as_ref().map(|_| "ok"), started.elapsed().as_secs_f64());
+    assert!(result.is_ok(), "{result:?}");
+}

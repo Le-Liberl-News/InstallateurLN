@@ -289,6 +289,9 @@ impl Progress {
 
 pub type Shared = Arc<Mutex<Progress>>;
 
+/// Game files prepared at the same time (download and xdelta3).
+const PARALLEL_FILES: usize = 6;
+
 pub fn report(progress: &Shared, step: impl Into<String>, detail: impl Into<String>, done: u64, total: u64) {
     let mut state = progress.lock().unwrap();
     state.step = state.install_phase.map(str::to_owned).unwrap_or_else(|| step.into());
@@ -402,21 +405,42 @@ pub fn install(game: &Game, folder: &Path, source: &Source, progress: &Shared) -
             let _ = fs::remove_file(temporary);
         }
     };
-    for (index, file) in files.iter().enumerate() {
-        if cancelled(progress) {
-            drop_prepared(&prepared);
-            let _ = fs::remove_dir_all(&work);
-            return Err(CANCELLED.into());
+    // Several files at once: a file costs a download request and an xdelta3 start (about 3 s even for a
+    // 20 KB script, Zero has hundreds), not its size.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::atomic::AtomicU64::new(0);
+    let results: Mutex<Vec<(usize, Result<Option<PathBuf>, String>)>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..PARALLEL_FILES.min(files.len()) {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if index >= files.len() || cancelled(progress) {
+                    break;
+                }
+                let file = &files[index];
+                let step = format!("{} ({}/{})", file.file, index + 1, total);
+                let result = prepare_file(folder, &english, &work, source, &xdelta, file, &checks[index], &step, progress);
+                results.lock().unwrap().push((index, result));
+                let finished = done.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                progress.lock().unwrap().file = total + finished;
+                report(progress, "Installation", step, 0, 0);
+            });
         }
-        let step = format!("{} ({}/{})", file.file, index + 1, total);
-        progress.lock().unwrap().file = total + index as u64;
-        match prepare_file(folder, &english, &work, source, &xdelta, file, &checks[index], &step, progress) {
+    });
+    let mut results = results.into_inner().unwrap();
+    results.sort_by_key(|(index, _)| *index);
+    for (index, result) in results {
+        let file = &files[index];
+        match result {
             Ok(Some(temporary)) => prepared.push((temporary, folder.join(&file.file))),
             Ok(None) => {}
             Err(error) => failures.push(format!("{} : {error}", file.file)),
         }
-        progress.lock().unwrap().file = total + index as u64 + 1;
-        report(progress, "Installation", step, 0, 0);
+    }
+    if cancelled(progress) {
+        drop_prepared(&prepared);
+        let _ = fs::remove_dir_all(&work);
+        return Err(CANCELLED.into());
     }
     let _ = fs::remove_dir_all(&work);
     if cancelled(progress) {
@@ -624,9 +648,10 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
 }
 
 /// Applies an xdelta3 delta: `source` + `delta` -> `target`, with a source
-/// window covering the whole original (the release's rule).
+/// window covering the whole original (the release's rule), and no bigger: a
+/// 64 MB window for a 20 KB script only slows every start down.
 pub fn apply_delta(xdelta: &Path, source: &Path, delta: &Path, target: &Path, size: u64) -> Result<(), String> {
-    let window = (64u64 << 20).max(((size + (1 << 20)) >> 20) << 20);
+    let window = ((size + (1 << 20)) >> 20) << 20;
     let mut command = std::process::Command::new(xdelta);
     command.args(["-d", "-f", "-B", &window.to_string(), "-s"]).arg(source).arg(delta).arg(target);
     #[cfg(windows)]
