@@ -28,6 +28,8 @@ def main() -> int:
     parser.add_argument("--name", default="voix", help="prefix of the zips")
     arguments = parser.parse_args()
     voice = arguments.voice
+    # voice/scena: English scripts with SoraVoice's voice tags (SC). Left out: they would
+    # take the place of the patch's French scripts, which carry the same tags.
     if not (voice / "ed_voice.dll").is_file():
         parser.error(f"{voice} n'a pas de ed_voice.dll")
     arguments.out.mkdir(parents=True, exist_ok=True)
@@ -35,7 +37,7 @@ def main() -> int:
     loader = [(arguments.dsound, "dsound.dll")] + [
         (path, "voice/" + path.relative_to(voice).as_posix())
         for path in sorted(voice.rglob("*"))
-        if path.is_file() and path.relative_to(voice).parts[0] != "ogg"
+        if path.is_file() and path.relative_to(voice).parts[0] not in ("ogg", "scena")
     ]
     oggs = [(path, "voice/" + path.relative_to(voice).as_posix()) for path in sorted((voice / "ogg").rglob("*")) if path.is_file()]
 
