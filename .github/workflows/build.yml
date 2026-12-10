@@ -69,6 +69,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
       - name: Publish
         env:
@@ -79,3 +80,13 @@ jobs:
             windows/InstallateurLiberlNews.exe linux/InstallateurLiberlNews-linux \
             windows-setup/Installateur-du-Liberl-News-Setup-*.exe \
             windows-setup/Installateur-du-Liberl-News-Setup-*.exe.blockmap windows-setup/latest.yml
+      # The message of the Discord downloads channel carries the two executables.
+      - name: Update the Discord message
+        env:
+          DISCORD_INSTALLER_WEBHOOK: ${{ secrets.DISCORD_INSTALLER_WEBHOOK }}
+        run: |
+          if [ -z "$DISCORD_INSTALLER_WEBHOOK" ]; then
+            echo "::warning::Secret DISCORD_INSTALLER_WEBHOOK absent: the Discord message keeps its old files."
+            exit 0
+          fi
+          bash scripts/update-discord-message.sh windows/InstallateurLiberlNews.exe linux/InstallateurLiberlNews-linux
