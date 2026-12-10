@@ -8,6 +8,7 @@ mod countdown;
 mod detect;
 mod dsretrack;
 mod games;
+mod hook;
 mod images;
 mod motion;
 mod page;

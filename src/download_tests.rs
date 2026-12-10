@@ -135,3 +135,29 @@ fn zero_kit_installs_on_a_copy() {
     eprintln!("installation : {:?} en {:.1} s", result.as_ref().map(|_| "ok"), started.elapsed().as_secs_f64());
     assert!(result.is_ok(), "{result:?}");
 }
+
+/// The version the platform offers this computer's account, installed on a copy of the game in English
+/// (LN_KIT_PROJECT: sky-sc; LN_KIT_COPY: the copy), then removed: the hook (hook.rs) comes and goes with it.
+#[test]
+#[ignore]
+fn offered_version_installs_its_hook_on_a_copy() {
+    let (Ok(project), Ok(copy)) = (std::env::var("LN_KIT_PROJECT"), std::env::var("LN_KIT_COPY")) else { return };
+    let copy = std::path::PathBuf::from(copy);
+    let catalogue = crate::catalog::bundled();
+    let game = *catalogue.games.iter().find(|game| game.project == project).expect("a game of the catalogue");
+    let token = crate::access::Access::remembered().session.map(|session| session.token);
+    let offers = patch::offers(&project, token.as_deref()).expect("offers");
+    let release = offers.pick(None).expect("a version offered").clone();
+    let source = patch::Source::for_game(game).chosen(&release, if release.private { token } else { None });
+    let result = patch::install(game, &copy, &source, &Default::default());
+    eprintln!("{} ({}) : {result:?}", release.tag, release.channel);
+    assert!(result.is_ok());
+    assert!(crate::hook::is_hook(&copy.join("dinput8.dll")));
+    let note: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(copy.join("liberln.json")).unwrap()).unwrap();
+    assert_eq!((note["channel"].as_str(), note["tag"].as_str()), (Some(release.channel.as_str()), Some(release.tag.as_str())));
+    if std::env::var("LN_KIT_KEEP").is_ok() {
+        return;
+    }
+    patch::uninstall(&copy, &Default::default()).unwrap();
+    assert!(!copy.join("dinput8.dll").exists() && !copy.join("liberln.json").exists() && !copy.join("version.txt").exists());
+}

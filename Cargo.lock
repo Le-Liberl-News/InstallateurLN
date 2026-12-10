@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "installateur-ln"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "crc32fast",
  "eframe",

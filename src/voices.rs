@@ -117,7 +117,7 @@ pub fn install(game: &Game, folder: &Path, voices: &VoiceRelease, progress: &Sha
     #[cfg_attr(windows, allow(unused_mut))]
     let mut message = format!("Voix {} installées.", voices.version);
     #[cfg(not(windows))]
-    match proton_override(game) {
+    match proton_override(game, "dsound") {
         Ok(true) => {}
         Ok(false) => message.push_str(" Lancez le jeu une fois depuis Steam, puis réinstallez les voix pour que Proton les charge."),
         Err(error) => message.push_str(&format!(" Réglage de Proton impossible ({error}) : ajoutez WINEDLLOVERRIDES=\"dsound=n,b\" %command% aux options de lancement du jeu.")),
@@ -180,7 +180,12 @@ fn extract(archive: &Path, folder: &Path, step: &str, progress: &Shared) -> Resu
                             continue;
                         }
                         let Some(relative) = entry.enclosed_name() else { continue };
-                        let target = folder.join(relative);
+                        let target = folder.join(&relative);
+                        // SoraVoice's second loader: dsound.dll already loads the voices, and the
+                        // patch's hook (same name) stays.
+                        if relative == Path::new("dinput8.dll") && crate::hook::is_hook(&target) {
+                            continue;
+                        }
                         if same_file(&target, entry.size(), entry.crc32()) {
                             continue;
                         }
@@ -226,10 +231,11 @@ pub fn uninstall(folder: &Path) -> Result<String, String> {
     Ok("Voix retirées.".into())
 }
 
-/// Tells the game's Proton prefix to load the game's dsound.dll first. False:
-/// no prefix yet (the game never ran under Proton).
+/// Tells the game's Proton prefix to load the game's own `library`.dll first
+/// (dsound: the voices; dinput8: the patch's hook). False: no prefix yet (the
+/// game never ran under Proton).
 #[cfg(not(windows))]
-pub fn proton_override(game: &Game) -> Result<bool, String> {
+pub fn proton_override(game: &Game, library: &str) -> Result<bool, String> {
     let Some(registry) = crate::detect::steam_libraries()
         .into_iter()
         .map(|library| library.join("steamapps/compatdata").join(game.steam_id.to_string()).join("pfx/user.reg"))
@@ -238,29 +244,31 @@ pub fn proton_override(game: &Game) -> Result<bool, String> {
         return Ok(false);
     };
     let text = fs::read_to_string(&registry).map_err(|error| error.to_string())?;
-    let updated = with_override(&text);
+    let updated = with_override(&text, library);
     if updated != text {
         fs::write(&registry, updated).map_err(|error| error.to_string())?;
     }
     Ok(true)
 }
 
-/// user.reg with "dsound"="native,builtin" in [Software\\Wine\\DllOverrides].
+/// user.reg with "<library>"="native,builtin" in [Software\\Wine\\DllOverrides].
 #[cfg_attr(windows, allow(dead_code))]
-fn with_override(text: &str) -> String {
+fn with_override(text: &str, library: &str) -> String {
     const KEY: &str = "[Software\\\\Wine\\\\DllOverrides]";
-    const LINE: &str = "\"dsound\"=\"native,builtin\"";
+    let name = format!("\"{library}\"=");
+    let line_text = format!("{name}\"native,builtin\"");
+    let line = line_text.as_str();
     let Some(start) = text.find(KEY) else {
-        return format!("{}\n\n{KEY} 0\n{LINE}\n", text.trim_end());
+        return format!("{}\n\n{KEY} 0\n{line}\n", text.trim_end());
     };
     let end = text[start + KEY.len()..].find("\n[").map(|at| start + KEY.len() + at).unwrap_or(text.len());
     let block = &text[start..end];
-    if block.lines().any(|line| line.starts_with("\"dsound\"=")) {
-        let replaced: Vec<String> = block.lines().map(|line| if line.starts_with("\"dsound\"=") { LINE.to_string() } else { line.to_string() }).collect();
+    if block.lines().any(|existing| existing.starts_with(&name)) {
+        let replaced: Vec<String> = block.lines().map(|existing| if existing.starts_with(&name) { line.to_string() } else { existing.to_string() }).collect();
         let tail = if block.ends_with('\n') { "\n" } else { "" };
         return format!("{}{}{tail}{}", &text[..start], replaced.join("\n"), &text[end..]);
     }
-    format!("{}{}\n{LINE}\n{}", &text[..start], block.trim_end(), &text[end..])
+    format!("{}{}\n{line}\n{}", &text[..start], block.trim_end(), &text[end..])
 }
 
 #[cfg(test)]
@@ -270,11 +278,15 @@ mod tests {
     #[test]
     fn adds_the_override_once() {
         let prefix = "WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\DllOverrides] 1696584635\n\"d3d9\"=\"native\"\n\n[Software\\\\Other] 1\n\"a\"=\"b\"\n";
-        let once = with_override(prefix);
+        let once = with_override(prefix, "dsound");
         assert!(once.contains("\"d3d9\"=\"native\"\n\"dsound\"=\"native,builtin\"\n"));
         assert!(once.contains("[Software\\\\Other] 1"));
-        assert_eq!(with_override(&once), once);
-        let bare = with_override("WINE REGISTRY Version 2\n");
+        assert_eq!(with_override(&once, "dsound"), once);
+        let bare = with_override("WINE REGISTRY Version 2\n", "dsound");
         assert!(bare.ends_with("[Software\\\\Wine\\\\DllOverrides] 0\n\"dsound\"=\"native,builtin\"\n"));
+        // The hook next to the voices: both lines, each once.
+        let both = with_override(&once, "dinput8");
+        assert!(both.contains("\"dsound\"=\"native,builtin\"\n\"dinput8\"=\"native,builtin\"\n"));
+        assert_eq!(with_override(&both, "dinput8"), both);
     }
 }

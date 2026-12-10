@@ -48,7 +48,7 @@ impl Source {
         }
     }
 
-    fn token(&self) -> Option<&str> {
+    pub(crate) fn token(&self) -> Option<&str> {
         match self {
             Source::Platform { token, .. } => token.as_deref(),
             Source::Folder(_) => None,
@@ -56,7 +56,7 @@ impl Source {
     }
 
     /// A file of the version (the account's token never goes in the address).
-    fn asset_url(&self, name: &str) -> String {
+    pub(crate) fn asset_url(&self, name: &str) -> String {
         match self {
             Source::Platform { project, channel, tag, .. } => {
                 let tag = tag.as_ref().map(|tag| format!("&tag={tag}")).unwrap_or_default();
@@ -136,6 +136,9 @@ struct ApiError {
 pub struct Manifest {
     pub version: String,
     pub files: Vec<PatchFile>,
+    /// The release kit's files; "dinput8.dll" there is the patch's hook (LiberlNewsPatch).
+    #[serde(default)]
+    pub kit: Vec<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -507,7 +510,8 @@ pub fn install(game: &Game, folder: &Path, source: &Source, progress: &Shared) -
     }
     fs::write(folder.join("version.txt"), format!("{}\n", manifest.version)).map_err(|error| error.to_string())?;
     let _ = fs::remove_file(folder.join(JOURNAL));
-    Ok(format!("Patch {} installé.", manifest.version))
+    let hook = crate::hook::install(game, folder, source, &manifest);
+    Ok(format!("Patch {} installé.{hook}", manifest.version))
 }
 
 /// A game file's fingerprints, read once before anything is downloaded.
@@ -632,6 +636,7 @@ pub fn uninstall(folder: &Path, progress: &Shared) -> Result<String, String> {
         fs::rename(&temporary, &target).map_err(|error| format!("{} : {error}", relative.display()))?;
     }
     let _ = fs::remove_file(folder.join("version.txt"));
+    crate::hook::uninstall(folder);
     Ok("Le jeu est de nouveau en anglais.".into())
 }
 
