@@ -10,14 +10,22 @@ use std::sync::{Arc, Condvar, Mutex};
 pub enum Entry {
     Loading,
     /// `blur`: a small blurred copy, the backdrop of frames the picture does not fill.
-    Ready { texture: TextureHandle, blur: Option<TextureHandle>, size: Vec2, since: f64 },
+    /// `soft`: out of focus, still recognizable (countdown.rs).
+    Ready { texture: TextureHandle, blur: Option<TextureHandle>, soft: TextureHandle, size: Vec2, since: f64 },
     Failed,
+}
+
+/// A picture downloaded and decoded, with its two blurred copies.
+struct Decoded {
+    image: ColorImage,
+    blur: ColorImage,
+    soft: ColorImage,
 }
 
 pub struct Images {
     entries: HashMap<String, Entry>,
-    sender: Sender<(String, Option<(ColorImage, ColorImage)>, bool)>,
-    receiver: Receiver<(String, Option<(ColorImage, ColorImage)>, bool)>,
+    sender: Sender<(String, Option<Decoded>, bool)>,
+    receiver: Receiver<(String, Option<Decoded>, bool)>,
     slots: Arc<(Mutex<usize>, Condvar)>,
 }
 
@@ -34,14 +42,15 @@ impl Images {
     pub fn poll(&mut self, context: &egui::Context, now: f64) {
         while let Ok((url, image, pixel)) = self.receiver.try_recv() {
             let entry = match image {
-                Some((image, blurred)) => {
+                Some(Decoded { image, blur, soft }) => {
                     let size = Vec2::new(image.size[0] as f32, image.size[1] as f32);
                     // Mipmaps: a big picture shown small stays smooth instead of shimmering.
                     // Pixel art: sharp when enlarged, averaged when shrunk (mipmaps), so dithered PC-88
                     // screens blend into their colours in thumbnails instead of breaking into noise.
                     let options = if pixel { TextureOptions { mipmap_mode: Some(TextureFilter::Linear), minification: TextureFilter::Linear, ..TextureOptions::NEAREST } } else { TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR } };
-                    let blur = Some(context.load_texture(format!("{url}#flou"), blurred, TextureOptions::LINEAR));
-                    Entry::Ready { texture: context.load_texture(&url, image, options), blur, size, since: now }
+                    let blur = Some(context.load_texture(format!("{url}#flou"), blur, TextureOptions::LINEAR));
+                    let soft = context.load_texture(format!("{url}#voile"), soft, TextureOptions::LINEAR);
+                    Entry::Ready { texture: context.load_texture(&url, image, options), blur, soft, size, since: now }
                 }
                 None => Entry::Failed,
             };
@@ -84,6 +93,14 @@ impl Images {
         }
     }
 
+    /// The out-of-focus copy of a picture already here.
+    pub fn soft(&self, url: &str) -> Option<TextureId> {
+        match self.entries.get(url) {
+            Some(Entry::Ready { soft, .. }) => Some(soft.id()),
+            _ => None,
+        }
+    }
+
     /// The size of a picture already here.
     pub fn size(&self, url: &str) -> Option<Vec2> {
         match self.entries.get(url) {
@@ -97,7 +114,7 @@ impl Images {
     }
 }
 
-fn download(url: &str) -> Option<(ColorImage, ColorImage)> {
+fn download(url: &str) -> Option<Decoded> {
     let response = ureq::get(url).header("User-Agent", "InstallateurLiberlNews").call().ok()?;
     let bytes = response.into_body().with_config().limit(16 << 20).read_to_vec().ok()?;
     let mut image = image::load_from_memory(&bytes).ok()?;
@@ -112,9 +129,7 @@ fn download(url: &str) -> Option<(ColorImage, ColorImage)> {
     let pad = 8u32;
     let padded = image::RgbaImage::from_fn(w + pad * 2, h + pad * 2, |x, y| *small.get_pixel(x.saturating_sub(pad).min(w - 1), y.saturating_sub(pad).min(h - 1)));
     let small = image::imageops::crop_imm(&image::imageops::blur(&padded, 2.5), pad, pad, w, h).to_image();
-    let image = image.to_rgba8();
-    Some((
-        ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw()),
-        ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], small.as_raw()),
-    ))
+    let soft = image::imageops::blur(&image.resize(480, 480, image::imageops::FilterType::Triangle).to_rgba8(), 2.4);
+    let colours = |image: &image::RgbaImage| ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw());
+    Some(Decoded { image: colours(&image.to_rgba8()), blur: colours(&small), soft: colours(&soft) })
 }

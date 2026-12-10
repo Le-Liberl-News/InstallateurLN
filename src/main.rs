@@ -4,6 +4,7 @@
 mod app;
 mod access;
 mod catalog;
+mod countdown;
 mod detect;
 mod dsretrack;
 mod games;

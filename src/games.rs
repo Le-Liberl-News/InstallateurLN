@@ -31,6 +31,8 @@ pub struct Game {
     /// Its Japanese voices (SoraVoice: dsound.dll + voice/) can be installed:
     /// the platform serves them when the project's "voix" release exists.
     pub voices: bool,
+    /// When its patch comes out, while it is announced (countdown.rs).
+    pub release_at: Option<crate::countdown::Moment>,
 }
 
 /// Every game read so far, one per project: a game lives as long as the
@@ -75,6 +77,7 @@ pub fn from_catalogue(launcher: &Value) -> Vec<&'static Game> {
             exe: leak(&exe),
             old_patch: Box::leak(old_patch.iter().map(|file| leak(file)).collect::<Vec<_>>().into_boxed_slice()),
             voices: item.get("voices").and_then(Value::as_bool).unwrap_or(false),
+            release_at: crate::countdown::Moment::parse(&text("release_at")),
         };
         let mut known = registry().lock().unwrap();
         let game = match known.iter().position(|game| game.project == candidate.project) {

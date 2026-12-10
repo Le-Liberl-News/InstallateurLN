@@ -178,10 +178,13 @@ fn hero(app: &mut App, context: &egui::Context, screen: Rect, project: &Project,
             }
             None => (poly.to_vec(), placed),
         };
+        let countdown = app.countdown(project);
         if let Some(url) = project.key_art().filter(|url| !app.images.failed(url)).or_else(|| project.thumbnail()) {
             let pixel = app.themes.of(&project.id).pixel;
             if let Some((texture, _, _)) = app.images.get(context, &url, pixel) {
-                motion::image_in(&painter, texture.id(), placed, &shape, Color32::WHITE);
+                let texture = texture.id();
+                let soft = countdown.and_then(|_| app.images.soft(&url));
+                motion::image_in(&painter, soft.unwrap_or(texture), placed, &shape, Color32::WHITE);
             }
         }
         let landed = ease_out(clamp01((t - 0.2) / 0.5));
@@ -198,6 +201,14 @@ fn hero(app: &mut App, context: &egui::Context, screen: Rect, project: &Project,
             if app.progress(started, OPEN_TIME) >= 1.0 {
                 app.flight = None;
             }
+        }
+
+        // An awaited patch: its countdown beside the title, above the edge.
+        if let Some(countdown) = countdown {
+            let title = lines.iter().map(|line| motion::width(&painter, line, &font)).fold(0.0, f32::max);
+            let from = (rect.min.x + MARGIN + title + 50.0).max(rect.max.x - 560.0);
+            let room = Rect::from_min_max(pos2(from, rect.min.y + app::TOP + 8.0), pos2(rect.max.x - MARGIN, rect.min.y + height - drop - 22.0));
+            app.draw_countdown(&painter, room, theme, countdown, landed);
         }
 
         // The title over the picture.
@@ -877,6 +888,8 @@ fn install_control(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &
     let failed = matches!(outcome, Some((false, ..)));
     let (label, enabled, hint): (&str, bool, Option<String>) = if other {
         ("INSTALLATION EN COURS", false, Some("Une autre installation est en cours.".into()))
+    } else if app.awaited(project) {
+        ("TÉLÉCHARGER LE PATCH", false, None)
     } else if !has_folder {
         ("JEU INTROUVABLE", false, Some("Indiquez le dossier du jeu avec l'icône du dossier.".into()))
     } else if interrupted {

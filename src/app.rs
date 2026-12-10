@@ -141,6 +141,8 @@ pub struct App {
     pub channels: HashMap<String, String>,
     /// Per retro project: the channel its recipe was asked for.
     pub retro_channel: HashMap<String, String>,
+    /// When the platform was last asked for a release whose time has come (countdown.rs).
+    pub awaited_asked: f64,
     pub catalog: Catalog,
     pub incoming: Slot<Catalog>,
     pub translation_progress: Slot<HashMap<String, catalog::TranslationProgress>>,
@@ -248,6 +250,7 @@ impl App {
             offers: HashMap::new(),
             channels: HashMap::new(),
             retro_channel: HashMap::new(),
+            awaited_asked: -100.0,
             catalog,
             incoming,
             translation_progress,
@@ -403,7 +406,7 @@ impl App {
             (Installed::Version(_), Some(Ok(Some(release)))) => (format!("MISE À JOUR {}", release.version), true),
             (Installed::Version(version), _) => (format!("INSTALLÉ · {}", self.installed_label(project).unwrap_or_else(|| version.clone())), true),
             (_, Some(Ok(Some(release)))) => (format!("PATCH {} DISPONIBLE", release.version), false),
-            (_, None) => ("…".into(), false),
+            (_, None) if !self.awaited(project) => ("…".into(), false),
             _ => (if project.status_label.is_empty() { "EN PRÉPARATION".into() } else { project.status_label.to_uppercase() }, false),
         }
     }
@@ -636,6 +639,7 @@ impl App {
         if self.catalog.projects.iter().any(|project| (project.game.is_some() || project.series == Series::Retro) && !self.offers.contains_key(&project.id)) {
             self.load_offers(context);
         }
+        self.ask_awaited(context);
         self.sync_recipes(context);
         self.images.poll(context, self.now);
         let finished = self.job.as_ref().and_then(|job| job.shared.lock().unwrap().finished.take().map(|result| (job.project.clone(), job.kind, result)));
@@ -1032,12 +1036,15 @@ impl App {
             let (from, target) = (self.from_theme, self.theme(self.selected));
             for (strip, new) in &strips {
                 Self::art_edge(&painter.with_clip_rect(painter.clip_rect().intersect(*strip)), &poly, area, if *new { &target } else { &from }, 1.0);
+                let index = if *new { self.selected } else { self.previous };
+                self.stage_countdown(&painter.with_clip_rect(painter.clip_rect().intersect(*strip)), index, area, 1.0);
             }
             if target.transition == Transition::Slash {
                 fill(&painter.with_clip_rect(painter.clip_rect().intersect(area)), &slash_stripe(full, p, d), theme.accent2);
             }
         } else {
             Self::art_edge(&painter, &poly, area, theme, p);
+            self.stage_countdown(&painter, self.selected, area, if flying { 0.0 } else { enter });
         }
 
         let project = self.catalog.projects[self.selected].clone();
@@ -1254,6 +1261,7 @@ impl App {
             (_, Some(Ok(Some(_)))) => ("INSTALLER LE PATCH".into(), HomeAction::Page),
             // Installed, no public release yet (a test version): it plays.
             (Installed::Version(_), _) => ("JOUER".into(), HomeAction::Play),
+            _ if self.awaited(project) => ("TÉLÉCHARGER LE PATCH".into(), HomeAction::Nothing),
             (_, None) => ("…".into(), HomeAction::Nothing),
             _ => ("PATCH À VENIR".into(), HomeAction::Nothing),
         }
@@ -1357,8 +1365,22 @@ impl App {
             fill(painter, &frame.map(|p| p + vec2(12.0, 12.0)), alpha(theme.accent2, opacity * arrived));
             fill(painter, &frame, alpha(theme.accent, opacity * arrived));
         }
-        motion::image_in(painter, texture, placed, &shape, tint);
+        let awaited = self.countdown(&self.catalog.projects[index]);
+        let soft = awaited.and_then(|_| self.images.soft(&url));
+        motion::image_in(painter, soft.unwrap_or(texture), placed, &shape, tint);
+        if awaited.is_some() {
+            fill(painter, &shape, alpha(self.themes.of(&project_id).bg, 0.3 * opacity * arrived));
+        }
         Some(placed)
+    }
+
+    /// An awaited project's countdown over its picture and the picture's melt (art_edge).
+    fn stage_countdown(&mut self, painter: &egui::Painter, index: usize, area: Rect, opacity: f32) {
+        let Some(left) = self.countdown(&self.catalog.projects[index]) else { return };
+        let theme = self.theme(index);
+        // Right of the slanted edge, under the top bar, left of the news tab.
+        let room = Rect::from_min_max(pos2(area.min.x + area.width() * 0.25, area.min.y + TOP + 20.0), pos2(area.max.x - 72.0, area.max.y - 50.0));
+        self.draw_countdown(painter, room, &theme, left, opacity);
     }
 
     /// The bottom of the home: the carousel of every project, and the news.
@@ -1764,7 +1786,13 @@ impl App {
             // Opaque even while the home fades in around it.
             let mut painter = painter.clone();
             painter.set_opacity(1.0);
-            motion::image_in(&painter, texture.id(), placed, &poly, Color32::WHITE);
+            let texture = texture.id();
+            // An awaited patch's stays blurred on the home's stage (draw_art).
+            let soft = if self.mode == Mode::Discover { self.countdown(&self.catalog.projects[index]).and_then(|_| self.images.soft(&url)) } else { None };
+            motion::image_in(&painter, soft.unwrap_or(texture), placed, &poly, Color32::WHITE);
+            if soft.is_some() {
+                fill(&painter, &poly, alpha(self.themes.of(&self.catalog.projects[index].id).bg, 0.3));
+            }
         }
     }
 
