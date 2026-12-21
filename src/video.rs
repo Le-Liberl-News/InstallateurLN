@@ -67,6 +67,17 @@ mod win {
     unsafe extern "system" {
         pub fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> *mut c_void;
     }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryW(name: *const u16) -> *mut c_void;
+    }
+
+    /// combase.dll exists from Windows 8 on: WebView2's bindings need it, so they are linked to it lazily
+    /// (build.rs) and the trailer is not tried without it (Windows 7: the poster opens YouTube).
+    pub fn has_combase() -> bool {
+        let name: Vec<u16> = "combase.dll\0".encode_utf16().collect();
+        !unsafe { LoadLibraryW(name.as_ptr()) }.is_null()
+    }
 }
 
 #[cfg(windows)]
@@ -125,6 +136,10 @@ impl Player {
         }
         if self.current.is_none() {
             if self.failed || !request.visible {
+                return;
+            }
+            if !win::has_combase() {
+                self.failed = true;
                 return;
             }
             let folder = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).map(|path| path.join("LiberlNews").join("webview"));

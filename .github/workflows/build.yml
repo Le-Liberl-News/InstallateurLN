@@ -14,10 +14,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # Windows 7 and later in one exe: Rust's usual Windows target needs Windows 10 (ProcessPrng…),
+      # its Windows 7 target builds the standard library itself, on nightly.
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
       - uses: Swatinem/rust-cache@v2
       # The Linux xdelta3 is not used here, but include_bytes! wants the file on Linux only.
-      - run: cargo test --release
-      - run: cargo build --release
+      - run: cargo +stable test --release
+      - run: cargo +nightly build --release -Zbuild-std=std,panic_abort --target x86_64-win7-windows-msvc
+      # Where the steps below (packaging, release, Discord) take it
+      - run: |
+          New-Item -ItemType Directory -Force target/release | Out-Null
+          Copy-Item target/x86_64-win7-windows-msvc/release/InstallateurLiberlNews.exe target/release/InstallateurLiberlNews.exe
       - uses: actions/setup-node@v4
         with:
           node-version: 22
