@@ -22,7 +22,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The Linux xdelta3 is not used here, but include_bytes! wants the file on Linux only.
       - run: cargo +stable test --release
-      - run: cargo +nightly build --release -Zbuild-std=std,panic_abort --target x86_64-win7-windows-msvc
+      - run: cargo +nightly build --release "-Zbuild-std=std,panic_abort" --target x86_64-win7-windows-msvc
       # Where the steps below (packaging, release, Discord) take it
       - run: |
           New-Item -ItemType Directory -Force target/release | Out-Null

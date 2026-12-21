@@ -78,6 +78,36 @@ mod win {
         let name: Vec<u16> = "combase.dll\0".encode_utf16().collect();
         !unsafe { LoadLibraryW(name.as_ptr()) }.is_null()
     }
+
+    /// What the delay-load helper (delayimp.lib) tells its failure hook.
+    #[repr(C)]
+    pub struct DelayLoadInfo {
+        size: u32,
+        descriptor: *const c_void,
+        slot: *mut c_void,
+        dll: *const u8,
+    }
+
+    /// Windows 7 has no combase.dll, but its ole32.dll exports the same COM functions (CoTaskMemFree for
+    /// the folder dialog, CoTaskMemAlloc…): the delay-load helper takes them from there instead of crashing.
+    unsafe extern "system" fn delay_load_failed(note: u32, info: *const DelayLoadInfo) -> *mut c_void {
+        const FAIL_LOAD_LIBRARY: u32 = 3;
+        if note != FAIL_LOAD_LIBRARY || info.is_null() {
+            return std::ptr::null_mut();
+        }
+        let dll = unsafe { std::ffi::CStr::from_ptr((*info).dll.cast()) };
+        if !dll.to_bytes().eq_ignore_ascii_case(b"combase.dll") {
+            return std::ptr::null_mut();
+        }
+        let ole32: Vec<u16> = "ole32.dll\0".encode_utf16().collect();
+        unsafe { LoadLibraryW(ole32.as_ptr()) }
+    }
+
+    #[cfg(target_env = "msvc")]
+    #[used]
+    #[allow(non_upper_case_globals)]
+    #[unsafe(no_mangle)]
+    pub static __pfnDliFailureHook2: unsafe extern "system" fn(u32, *const DelayLoadInfo) -> *mut c_void = delay_load_failed;
 }
 
 #[cfg(windows)]
