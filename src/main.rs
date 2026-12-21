@@ -6,6 +6,7 @@ mod access;
 mod catalog;
 mod countdown;
 mod detect;
+mod folder;
 mod dsretrack;
 mod games;
 mod hook;

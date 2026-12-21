@@ -480,7 +480,7 @@ fn action_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &The
         }
     }
     if change_folder {
-        if let Some(chosen) = rfd::FileDialog::new().set_title(format!("Dossier de {}", game.name)).pick_folder() {
+        if let Some(chosen) = crate::folder::pick(&format!("Dossier de {}", game.name)) {
             if detect::is_game(game, &chosen) {
                 if let Some(state) = app.games.get_mut(game.project) {
                     state.installed = patch::installed(game, &chosen);

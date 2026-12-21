@@ -75,7 +75,10 @@ fn steam_root() -> Option<PathBuf> {
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     // InstallPath keeps Windows' spelling; SteamPath (per user) is lowercase with "/".
-    let machine: Option<String> = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey("SOFTWARE\\WOW6432Node\\Valve\\Steam").and_then(|key| key.get_value("InstallPath")).ok();
+    // WOW6432Node on 64-bit Windows; a 32-bit Windows keeps it under SOFTWARE itself.
+    let machine: Option<String> = ["SOFTWARE\\WOW6432Node\\Valve\\Steam", "SOFTWARE\\Valve\\Steam"]
+        .iter()
+        .find_map(|path| RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(path).and_then(|key| key.get_value::<String, _>("InstallPath")).ok());
     let user = || -> Option<String> {
         RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software\\Valve\\Steam").and_then(|key| key.get_value::<String, _>("SteamPath")).ok().map(|path| path.replace('/', "\\"))
     };
@@ -96,8 +99,10 @@ fn gog_folder(id: u64) -> Option<PathBuf> {
     if id == 0 {
         return None;
     }
-    let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(format!("SOFTWARE\\WOW6432Node\\GOG.com\\Games\\{id}")).ok()?;
-    key.get_value::<String, _>("path").ok().map(PathBuf::from)
+    ["SOFTWARE\\WOW6432Node\\GOG.com\\Games", "SOFTWARE\\GOG.com\\Games"]
+        .iter()
+        .find_map(|games| RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(format!("{games}\\{id}")).and_then(|key| key.get_value::<String, _>("path")).ok())
+        .map(PathBuf::from)
 }
 
 #[cfg(not(windows))]

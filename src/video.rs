@@ -60,7 +60,10 @@ mod win {
         pub fn SetWindowRgn(hwnd: *mut c_void, region: *mut c_void, redraw: i32) -> i32;
         pub fn GetParent(hwnd: *mut c_void) -> *mut c_void;
         pub fn SetFocus(hwnd: *mut c_void) -> *mut c_void;
+        // 32-bit Windows only has the names without "Ptr" (same 32-bit values).
+        #[cfg_attr(target_pointer_width = "32", link_name = "GetWindowLongW")]
         pub fn GetWindowLongPtrW(hwnd: *mut c_void, index: i32) -> isize;
+        #[cfg_attr(target_pointer_width = "32", link_name = "SetWindowLongW")]
         pub fn SetWindowLongPtrW(hwnd: *mut c_void, index: i32, value: isize) -> isize;
     }
     #[link(name = "gdi32")]

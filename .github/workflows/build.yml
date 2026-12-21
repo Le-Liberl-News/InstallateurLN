@@ -14,19 +14,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      # Windows 7 and later in one exe: Rust's usual Windows target needs Windows 10 (ProcessPrng…),
-      # its Windows 7 target builds the standard library itself, on nightly.
+      # Windows XP and later in one 32-bit exe: Rust's usual Windows target needs Windows 10
+      # (ProcessPrng…), its Windows 7 target builds the standard library itself, on nightly, and
+      # YY-Thunks (MIT) gives what Vista and XP lack.
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: rust-src
       - uses: Swatinem/rust-cache@v2
       # The Linux xdelta3 is not used here, but include_bytes! wants the file on Linux only.
       - run: cargo +stable test --release
-      - run: cargo +nightly build --release "-Zbuild-std=std,panic_abort" --target x86_64-win7-windows-msvc
+      - name: YY-Thunks
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'yy-thunks.zip'
+          Invoke-WebRequest https://github.com/Chuyu-Team/YY-Thunks/releases/download/v1.2.3/YY-Thunks-Objs.zip -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '4dc68ec8784e0afed7284e4393aec672873608161c3a5ae52faf618875d95b81') { throw 'YY-Thunks: unexpected archive' }
+          Expand-Archive $zip (Join-Path $env:RUNNER_TEMP 'yy-thunks')
+          $obj = Join-Path $env:RUNNER_TEMP 'yy-thunks/objs/x86/YY_Thunks_for_WinXP.obj'
+          "YY_THUNKS_OBJ=$obj" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - run: cargo +nightly build --release "-Zbuild-std=std,panic_abort" --target i686-win7-windows-msvc
       # Where the steps below (packaging, release, Discord) take it
       - run: |
           New-Item -ItemType Directory -Force target/release | Out-Null
-          Copy-Item target/x86_64-win7-windows-msvc/release/InstallateurLiberlNews.exe target/release/InstallateurLiberlNews.exe
+          Copy-Item target/i686-win7-windows-msvc/release/InstallateurLiberlNews.exe target/release/InstallateurLiberlNews.exe
       - uses: actions/setup-node@v4
         with:
           node-version: 22
