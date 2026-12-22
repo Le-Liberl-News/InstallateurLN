@@ -115,6 +115,8 @@ pub enum JobKind {
     Voices,
     RemoveVoices,
     Floppies,
+    /// The French copy of a PSP version's ISO.
+    Psp,
 }
 
 pub struct Job {
@@ -150,6 +152,8 @@ pub struct App {
     pub images: Images,
     pub games: HashMap<&'static str, GameState>,
     pub voices: HashMap<&'static str, Slot<Result<Option<crate::voices::VoiceRelease>, String>>>,
+    /// The PSP versions' patches, asked for when their page first shows them.
+    pub psp: HashMap<&'static str, Slot<Result<Option<crate::psp::Release>, String>>>,
     /// The retro games' patches PatchRetro serves (asked for at start).
     pub retro: HashMap<String, Slot<Result<crate::retro::Recipe, String>>>,
     pub reviews: HashMap<String, Slot<Reviews>>,
@@ -258,6 +262,7 @@ impl App {
             images: Images::new(),
             games,
             voices,
+            psp: HashMap::new(),
             retro,
             reviews: HashMap::new(),
             mode: Mode::Discover,
@@ -514,8 +519,34 @@ impl App {
                 None => Err("Les voix de ce jeu ne sont pas encore disponibles.".into()),
             },
             JobKind::RemoveVoices => crate::voices::uninstall(&folder),
-            JobKind::Floppies => Err(String::new()),
+            JobKind::Floppies | JobKind::Psp => Err(String::new()),
         });
+    }
+
+    /// Writes the French copy of the ISO chosen, beside it.
+    pub fn start_psp(&mut self, context: &egui::Context, project: &Project, release: crate::psp::Release, iso: PathBuf) {
+        let Some(game) = project.game else { return };
+        self.spawn(context, project.id.clone(), JobKind::Psp, move |progress| {
+            let (message, copy) = crate::psp::install(game.project, &release, &iso, progress)?;
+            if let Some(folder) = copy.parent() {
+                open_folder(folder);
+            }
+            Ok(message)
+        });
+    }
+
+    /// The PSP patch of a game, asked for once.
+    pub fn psp_release(&mut self, game: &'static Game, context: &egui::Context) -> Option<Result<Option<crate::psp::Release>, String>> {
+        let slot = self.psp.entry(game.project).or_insert_with(|| {
+            let slot: Slot<Result<Option<crate::psp::Release>, String>> = Arc::default();
+            let (inner, context) = (slot.clone(), context.clone());
+            std::thread::spawn(move || {
+                *inner.lock().unwrap() = Some(crate::psp::release(game.project));
+                context.request_repaint();
+            });
+            slot
+        });
+        slot.lock().unwrap().clone()
     }
 
     /// Translates a retro game's floppies.
@@ -662,7 +693,7 @@ impl App {
                 return;
             }
             // A patch put on a game counts as one download on the site (api/downloads.php).
-            if ok && matches!(kind, JobKind::Install | JobKind::Floppies) {
+            if ok && matches!(kind, JobKind::Install | JobKind::Floppies | JobKind::Psp) {
                 if let Some(project) = self.catalog.projects.iter_mut().find(|project| project.id == id) {
                     project.downloads = project.downloads.map(|count| count + 1);
                 }

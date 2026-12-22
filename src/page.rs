@@ -474,6 +474,9 @@ fn action_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &The
     if game.voices {
         voices_row(app, ui, project, folder.as_ref().map(|(path, _)| path.clone()), theme);
     }
+    if game.psp {
+        psp_row(app, ui, project, game, theme);
+    }
     if open_folder {
         if let Some((path, _)) = &folder {
             app::open_folder(path);
@@ -620,6 +623,34 @@ fn voices_row(app: &mut App, ui: &mut egui::Ui, project: &Project, folder: Optio
                 }
             }
         }
+    }
+}
+
+/// The PSP version: the player's ISO gets a French copy. Nothing while there is no patch for it.
+fn psp_row(app: &mut App, ui: &mut egui::Ui, project: &Project, game: &'static crate::games::Game, theme: &Theme) {
+    let Some(Ok(Some(release))) = app.psp_release(game, ui.ctx()) else { return };
+    ui.add_space(22.0);
+    heading(ui, "VERSION PSP · EXPÉRIMENTALE", theme);
+    ui.label(RichText::new(format!("Patch du {} · disque européen ULES-01556", release.date())).size(13.0).color(theme.muted));
+    // Its own progress and outcome, here: the button above is the PC patch's.
+    if let Some(job) = app.job.as_ref().filter(|job| job.kind == app::JobKind::Psp && job.project == project.id) {
+        let shared = job.shared.clone();
+        job_progress(app, ui, theme);
+        let cancelled = shared.lock().unwrap().cancel;
+        if !cancelled && link(ui, "Annuler", theme.muted).clicked() {
+            shared.lock().unwrap().cancel = true;
+        }
+        return;
+    }
+    let size = format!("{} Mo", release.size / 1_000_000);
+    if outline_button(ui, &format!("CHOISIR MON ISO · {size}"), app.job.is_none(), theme)
+        && let Some(iso) = crate::folder::pick_file(&format!("ISO PSP de {}", game.name), "ISO PSP", "iso")
+    {
+        app.start_psp(ui.ctx(), project, release, iso);
+    }
+    if let Some(outcome) = app.outcomes.get(&project.id).filter(|outcome| outcome.kind == app::JobKind::Psp) {
+        ui.add_space(6.0);
+        ui.label(RichText::new(&outcome.text).size(13.0).color(if outcome.ok { mix(theme.accent, theme.ink, 0.4) } else { RED }));
     }
 }
 
@@ -861,7 +892,7 @@ fn install_control(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &
     let installed = state.map(|state| state.installed.clone()).unwrap_or(Installed::Nothing);
     let has_folder = state.is_some_and(|state| state.folder.is_some());
     let interrupted = state.is_some_and(|state| state.interrupted);
-    let ours = app.job.as_ref().filter(|job| job.project == project.id).map(|job| {
+    let ours = app.job.as_ref().filter(|job| job.project == project.id && job.kind != app::JobKind::Psp).map(|job| {
         let progress = job.shared.lock().unwrap();
         let step = if progress.cancel { "Annulation".to_string() } else { progress.step.clone() };
         (step, progress.detail.clone(), progress.fraction(), job.kind)
@@ -872,7 +903,7 @@ fn install_control(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &
         progress.cancellable && !progress.cancel
     });
     let other = app.job.is_some() && ours.is_none();
-    let outcome = app.outcomes.get(&project.id).map(|outcome| (outcome.ok, outcome.text.clone(), outcome.at, outcome.kind));
+    let outcome = app.outcomes.get(&project.id).filter(|outcome| outcome.kind != app::JobKind::Psp).map(|outcome| (outcome.ok, outcome.text.clone(), outcome.at, outcome.kind));
     let since_outcome = outcome.as_ref().map(|(_, _, at, _)| (app.now - at) as f32).unwrap_or(99.0);
     let celebrating = matches!(outcome, Some((true, ..))) && since_outcome < 1.9 && !app.reduced;
     if celebrating {

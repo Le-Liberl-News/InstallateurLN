@@ -14,6 +14,7 @@ mod images;
 mod motion;
 mod page;
 mod patch;
+mod psp;
 mod retro;
 mod reviews;
 mod theme;

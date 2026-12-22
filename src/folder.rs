@@ -1,5 +1,5 @@
-//! Choosing a game's folder: the usual dialog, or Windows XP's "Browse for folder" (the usual one
-//! appeared with Vista).
+//! Choosing a game's folder or its ISO: the usual dialogs, or Windows XP's (the usual ones appeared
+//! with Vista).
 
 use std::path::PathBuf;
 
@@ -10,6 +10,15 @@ pub fn pick(title: &str) -> Option<PathBuf> {
         return win::browse(title);
     }
     rfd::FileDialog::new().set_title(title).pick_folder()
+}
+
+/// One file, by its extension ("iso").
+pub fn pick_file(title: &str, kind: &str, extension: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    if win::before_vista() || std::env::var_os("LN_XP_FOLDER").is_some() {
+        return win::open(title, kind, extension);
+    }
+    rfd::FileDialog::new().set_title(title).add_filter(kind, &[extension, &extension.to_uppercase()]).pick_file()
 }
 
 #[cfg(windows)]
@@ -40,6 +49,37 @@ mod win {
         image: i32,
     }
 
+    #[repr(C)]
+    struct OpenFileName {
+        size: u32,
+        owner: *mut c_void,
+        instance: *mut c_void,
+        filter: *const u16,
+        custom_filter: *mut u16,
+        custom_filter_length: u32,
+        filter_index: u32,
+        file: *mut u16,
+        file_length: u32,
+        file_title: *mut u16,
+        file_title_length: u32,
+        initial_folder: *const u16,
+        title: *const u16,
+        flags: u32,
+        file_offset: u16,
+        file_extension: u16,
+        default_extension: *const u16,
+        custom_data: isize,
+        hook: *const c_void,
+        template: *const u16,
+        reserved: *mut c_void,
+        reserved_too: u32,
+        more_flags: u32,
+    }
+
+    #[link(name = "comdlg32")]
+    unsafe extern "system" {
+        fn GetOpenFileNameW(info: *mut OpenFileName) -> i32;
+    }
     #[link(name = "ntdll")]
     unsafe extern "system" {
         fn RtlGetVersion(info: *mut OsVersion) -> i32;
@@ -58,6 +98,30 @@ mod win {
         let mut version = OsVersion { size: std::mem::size_of::<OsVersion>() as u32, major: 0, minor: 0, build: 0, platform: 0, service_pack: [0; 128] };
         let status = unsafe { RtlGetVersion(&mut version) };
         status == 0 && version.major < 6
+    }
+
+    pub fn open(title: &str, kind: &str, extension: &str) -> Option<PathBuf> {
+        const HIDE_READ_ONLY: u32 = 0x0004;
+        const NO_CHANGE_DIR: u32 = 0x0008;
+        const PATH_MUST_EXIST: u32 = 0x0800;
+        const FILE_MUST_EXIST: u32 = 0x1000;
+        const EXPLORER: u32 = 0x0008_0000;
+        let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        let filter: Vec<u16> = format!("{kind}\0*.{extension}\0\0").encode_utf16().collect();
+        let mut path = vec![0u16; 32768];
+        // Everything not set below is zero or null: the dialog's defaults.
+        let mut info: OpenFileName = unsafe { std::mem::zeroed() };
+        info.size = std::mem::size_of::<OpenFileName>() as u32;
+        info.filter = filter.as_ptr();
+        info.file = path.as_mut_ptr();
+        info.file_length = path.len() as u32;
+        info.title = title.as_ptr();
+        info.flags = HIDE_READ_ONLY | NO_CHANGE_DIR | PATH_MUST_EXIST | FILE_MUST_EXIST | EXPLORER;
+        if unsafe { GetOpenFileNameW(&mut info) } == 0 {
+            return None;
+        }
+        let length = path.iter().position(|&unit| unit == 0).unwrap_or(0);
+        (length > 0).then(|| PathBuf::from(std::ffi::OsString::from_wide(&path[..length])))
     }
 
     pub fn browse(title: &str) -> Option<PathBuf> {
