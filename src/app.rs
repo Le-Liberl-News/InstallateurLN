@@ -105,6 +105,8 @@ pub struct Page {
     pub send_error: Option<String>,
     /// The floppies panel: when it opened, and the files chosen so far.
     pub floppies: Option<(f64, Vec<crate::retro::Checked>)>,
+    /// The PSP discs still being read there.
+    pub checking: Vec<crate::psp::Checking>,
 }
 
 /// What a job does (its progress and its success say it).
@@ -483,6 +485,7 @@ impl App {
             sending: None,
             send_error: None,
             floppies: None,
+            checking: Vec::new(),
         });
         self.flight = Some(Flight { from: from.0, from_placed: from.1, started: self.now, closing: false, project: index });
     }
@@ -526,13 +529,18 @@ impl App {
         });
     }
 
-    /// Writes the French copy of the ISO chosen, beside it.
-    pub fn start_psp(&mut self, context: &egui::Context, project: &Project, release: crate::psp::Release, iso: PathBuf) {
+    /// Writes the French copies of the discs chosen, beside them.
+    pub fn start_psp(&mut self, context: &egui::Context, project: &Project, release: crate::psp::Release, isos: Vec<(PathBuf, usize)>) {
         let Some(game) = project.game else { return };
+        let id = project.id.clone();
         self.spawn(context, project.id.clone(), JobKind::Psp, move |progress| {
-            let (message, copy) = crate::psp::install(game.project, &release, &iso, progress)?;
+            let (message, copy) = crate::psp::install(game.project, &release, &isos, progress)?;
             if let Some(folder) = copy.parent() {
                 open_folder(folder);
+            }
+            // A game on several discs is counted once, and apart from its PC version.
+            if isos.iter().any(|(_, disc)| *disc == 0) {
+                crate::catalog::count_download(&format!("{id}-psp"));
             }
             Ok(message)
         });
@@ -696,7 +704,7 @@ impl App {
                 return;
             }
             // A patch put on a game counts as one download on the site (api/downloads.php).
-            if ok && matches!(kind, JobKind::Install | JobKind::Floppies | JobKind::Psp) {
+            if ok && matches!(kind, JobKind::Install | JobKind::Floppies) {
                 if let Some(project) = self.catalog.projects.iter_mut().find(|project| project.id == id) {
                     project.downloads = project.downloads.map(|count| count + 1);
                 }

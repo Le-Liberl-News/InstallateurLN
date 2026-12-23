@@ -7,19 +7,19 @@
 //! - nouveau: the French data, each once.
 //!
 //! A game on several discs (SC) has one patch for all: psp.json is then {"disques": [one per disc]}, over the same
-//! copies and nouveau. The player gives one disc at a time, in any order.
+//! copies and nouveau. The player gives the discs they have, checked as they are chosen (page.rs, floppies_dialog).
 //!
 //! The ISO (1.4 GB) is never held in memory: the installer is a 32-bit program.
 
 use crate::patch::{self, Shared};
+use crate::retro::Checked;
 use serde::Deserialize;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-
-const STEPS: u64 = 3;
+use std::sync::{Arc, Mutex};
 
 /// The version the platform serves.
 #[derive(Clone, Deserialize)]
@@ -31,9 +31,77 @@ pub struct Release {
     pub size: u64,
     #[serde(default)]
     pub sha256: String,
+    /// A test version, with its disclaimer as written on the platform.
+    #[serde(default)]
+    pub test: bool,
+    #[serde(default)]
+    pub warning: String,
+    /// The discs it is made from, read in its psp.json.
+    #[serde(skip)]
+    pub discs: Vec<Disc>,
+}
+
+/// A disc of the game: its identifier ("ULES-01556") and the SHA-1 of its ISO.
+#[derive(Clone)]
+pub struct Disc {
+    pub id: String,
+    pub sha1: String,
+}
+
+/// An ISO being read whole, to know whether it is the original.
+pub struct Checking {
+    pub path: PathBuf,
+    pub name: String,
+    /// The disc it says it is.
+    pub disc: usize,
+    pub progress: Shared,
+    done: Arc<Mutex<Option<Result<usize, String>>>>,
+}
+
+impl Checking {
+    /// What it is, once read.
+    pub fn result(&self) -> Option<Checked> {
+        let result = self.done.lock().unwrap().clone()?;
+        Some(checked(&self.path, result))
+    }
+}
+
+/// Forgotten (another file, the panel closed): it stops reading.
+impl Drop for Checking {
+    fn drop(&mut self) {
+        self.progress.lock().unwrap().cancel = true;
+    }
+}
+
+fn checked(path: &Path, result: Result<usize, String>) -> Checked {
+    let name = path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+    let (found, unknown) = match result {
+        Ok(disc) => (vec![disc], Vec::new()),
+        Err(why) => (Vec::new(), vec![why]),
+    };
+    Checked { path: path.to_path_buf(), name, found, unknown }
+}
+
+/// Looks at a file the player chose: refused at once when it is plainly something else, else read in the background.
+pub fn check(iso: &Path, discs: &[Disc]) -> Result<Checking, Checked> {
+    let disc = glance(iso, discs).map_err(|why| checked(iso, Err(why)))?;
+    let (progress, done) = (Shared::default(), Arc::new(Mutex::new(None)));
+    let (shared, slot, path, discs) = (progress.clone(), done.clone(), iso.to_path_buf(), discs.to_vec());
+    std::thread::spawn(move || {
+        let result = recognise(&path, &discs, &shared);
+        *slot.lock().unwrap() = Some(result);
+    });
+    let name = iso.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+    Ok(Checking { path: iso.to_path_buf(), name, disc, progress, done })
 }
 
 impl Release {
+    /// The discs' names in the panel.
+    pub fn labels(&self) -> Vec<String> {
+        let alone = self.discs.len() == 1;
+        self.discs.iter().enumerate().map(|(index, disc)| if alone { format!("ISO du jeu · {}", disc.id) } else { format!("Disque {} · {}", index + 1, disc.id) }).collect()
+    }
+
     /// « 22/12/2026 »
     pub fn date(&self) -> String {
         let parts: Vec<&str> = self.version.split('.').collect();
@@ -77,6 +145,10 @@ fn url(project: &str) -> String {
     format!("{}?project={project}&channel=psp", patch::api())
 }
 
+fn asset(project: &str, release: &Release, name: &str) -> String {
+    format!("{}&tag={}&asset={name}", url(project), release.tag)
+}
+
 /// The PSP patch the platform serves for a project; None when there is none.
 pub fn release(project: &str) -> Result<Option<Release>, String> {
     let response = ureq::get(&url(project)).header("User-Agent", "InstallateurLiberlNews").config().http_status_as_error(false).build().call();
@@ -88,7 +160,10 @@ pub fn release(project: &str) -> Result<Option<Release>, String> {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
     let text = response.into_body().read_to_string().map_err(|error| error.to_string())?;
-    serde_json::from_str(&text).map(Some).map_err(|error| error.to_string())
+    let mut release: Release = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    let plans = plans(&patch::download_text(&asset(project, &release, "psp.json"))?)?;
+    release.discs = plans.into_iter().map(|plan| Disc { id: plan.jeu, sha1: plan.sha1.to_lowercase() }).collect();
+    Ok(Some(release))
 }
 
 /// Where the French copy goes: « Mon jeu [FR].iso », beside the original.
@@ -97,10 +172,13 @@ pub fn output(iso: &Path) -> PathBuf {
     iso.with_file_name(format!("{stem} [FR].iso"))
 }
 
-fn stage(progress: &Shared, index: u64) {
+/// How much of a file is enough to read what it is.
+const START: u64 = 2 << 20;
+
+fn stage(progress: &Shared, index: usize, steps: usize) {
     let mut state = progress.lock().unwrap();
-    state.file = index;
-    state.files = STEPS;
+    state.file = index as u64;
+    state.files = steps as u64;
     state.done = 0;
     state.total = 0;
 }
@@ -109,34 +187,45 @@ fn stopped(progress: &Shared) -> Result<(), String> {
     if progress.lock().unwrap().cancel { Err(patch::CANCELLED.into()) } else { Ok(()) }
 }
 
-/// Checks the ISO, downloads the patch, writes the French copy. Returns the message and that copy.
-pub fn install(project: &str, release: &Release, iso: &Path, progress: &Shared) -> Result<(String, PathBuf), String> {
+/// Downloads the patch and writes the French copy of each ISO (already checked, with the disc it is). Returns the message
+/// and a copy.
+pub fn install(project: &str, release: &Release, isos: &[(PathBuf, usize)], progress: &Shared) -> Result<(String, PathBuf), String> {
     let work = patch::data_dir().join("psp");
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work).map_err(|error| error.to_string())?;
     progress.lock().unwrap().cancellable = true;
     let result = (|| {
-        let asset = |name: &str| format!("{}&tag={}&asset={name}", url(project), release.tag);
-        stage(progress, 0);
-        patch::report(progress, "Vérification", "", 0, 0);
-        let disc = recognise(iso, &plans(&patch::download_text(&asset("psp.json"))?)?, progress)?;
-        stage(progress, 1);
+        let steps = isos.len() + 1;
+        stage(progress, 0, steps);
         let archive = work.join("psp.zip");
-        patch::download(&asset(&release.name), &archive, release.size, "patch PSP", progress)?;
+        patch::download(&asset(project, release, &release.name), &archive, release.size, "patch PSP", progress)?;
         if !release.sha256.is_empty() && patch::sha256(&archive) != release.sha256 {
             return Err("Le patch téléchargé est abîmé : réessayez.".to_string());
         }
-        stage(progress, 2);
-        apply(iso, &archive, disc, &output(iso), &work, progress)
+        let mut copies = Vec::new();
+        for (index, (iso, disc)) in isos.iter().enumerate() {
+            stage(progress, index + 1, steps);
+            let step = if release.discs.len() > 1 { format!("Disque {}", disc + 1) } else { "Traduction".to_string() };
+            copies.push(apply(iso, &archive, *disc, &output(iso), &work, &step, progress)?);
+        }
+        Ok(copies)
     })();
     let _ = fs::remove_dir_all(&work);
-    let target = result?;
-    let name = target.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
-    Ok((format!("Version PSP prête : {name}."), target))
+    let copies = result?;
+    let names: Vec<String> = copies.iter().filter_map(|copy| copy.file_name()).map(|name| name.to_string_lossy().to_string()).collect();
+    Ok((format!("Version PSP prête : {}.", names.join(", ")), copies.into_iter().next().ok_or("Aucun ISO.")?))
+}
+
+/// The disc a file says it is, by its beginning only.
+fn glance(iso: &Path, discs: &[Disc]) -> Result<usize, String> {
+    let mut start = Vec::new();
+    File::open(iso).and_then(|file| file.take(START).read_to_end(&mut start)).map_err(|error| error.to_string())?;
+    let found = disc(&start);
+    discs.iter().position(|disc| found.as_ref() == Some(&disc.id)).ok_or_else(|| refusal(&start, discs))
 }
 
 /// Which of the patch's discs this is.
-fn recognise(iso: &Path, plans: &[Plan], progress: &Shared) -> Result<usize, String> {
+fn recognise(iso: &Path, discs: &[Disc], progress: &Shared) -> Result<usize, String> {
     let mut file = File::open(iso).map_err(|error| format!("{} : {error}", iso.display()))?;
     let total = file.metadata().map_err(|error| error.to_string())?.len();
     let name = iso.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
@@ -149,30 +238,31 @@ fn recognise(iso: &Path, plans: &[Plan], progress: &Shared) -> Result<usize, Str
         if read == 0 {
             break;
         }
-        if start.len() < 2 << 20 {
+        if (start.len() as u64) < START {
             start.extend_from_slice(&buffer[..read]);
-            if let Some(why) = compressed(&start) {
-                return Err(why);
-            }
         }
         hasher.update(&buffer[..read]);
         done += read as u64;
         patch::report(progress, "Vérification", &name, done, total);
     }
     let hash = hex::encode(hasher.finalize());
-    if let Some(index) = plans.iter().position(|plan| plan.sha1.to_lowercase() == hash) {
-        return Ok(index);
+    discs.iter().position(|disc| disc.sha1 == hash).ok_or_else(|| refusal(&start, discs))
+}
+
+/// Why a file is none of the discs.
+fn refusal(start: &[u8], discs: &[Disc]) -> String {
+    if let Some(why) = compressed(start) {
+        return why;
     }
-    let mut expected: Vec<&str> = plans.iter().map(|plan| plan.jeu.as_str()).collect();
-    expected.dedup();
+    let expected: Vec<&str> = discs.iter().map(|disc| disc.id.as_str()).collect();
     let names = expected.join(" ou ");
     // ULES, NPUH: the third letter is the region.
     let region = if names.as_bytes().get(2) == Some(&b'U') { "américaine" } else { "européenne" };
-    Err(match disc(&start) {
+    match disc(start) {
         Some(found) if !expected.contains(&found.as_str()) => format!("Ce disque est {found}. Il faut la version {region}, {names}."),
         Some(found) => format!("Cet ISO {found} a été modifié ou est incomplet : il faut la copie d'origine du jeu."),
         None => format!("Ce fichier n'est pas l'ISO de la version {region} du jeu, {names}."),
-    })
+    }
 }
 
 /// Compressed copies are another file than the disc.
@@ -190,9 +280,9 @@ fn disc(start: &[u8]) -> Option<String> {
 }
 
 /// Writes the French copy under a temporary name, each piece checked, then gives it its name.
-fn apply(iso: &Path, archive: &Path, disc: usize, target: &Path, work: &Path, progress: &Shared) -> Result<PathBuf, String> {
+fn apply(iso: &Path, archive: &Path, disc: usize, target: &Path, work: &Path, step: &str, progress: &Shared) -> Result<PathBuf, String> {
     let partial = target.with_extension("iso.part");
-    let result = write_copy(iso, archive, disc, &partial, work, progress).and_then(|()| {
+    let result = write_copy(iso, archive, disc, &partial, work, step, progress).and_then(|()| {
         if target.exists() {
             fs::remove_file(target).map_err(|error| format!("{} : {error}", target.display()))?;
         }
@@ -204,7 +294,7 @@ fn apply(iso: &Path, archive: &Path, disc: usize, target: &Path, work: &Path, pr
     result.map(|()| target.to_path_buf())
 }
 
-fn write_copy(iso: &Path, archive: &Path, disc: usize, partial: &Path, work: &Path, progress: &Shared) -> Result<(), String> {
+fn write_copy(iso: &Path, archive: &Path, disc: usize, partial: &Path, work: &Path, step: &str, progress: &Shared) -> Result<(), String> {
     let text = |error: std::io::Error| error.to_string();
     let mut zip = zip::ZipArchive::new(File::open(archive).map_err(text)?).map_err(|error| format!("archive du patch : {error}"))?;
     let mut plan = String::new();
@@ -234,7 +324,7 @@ fn write_copy(iso: &Path, archive: &Path, disc: usize, partial: &Path, work: &Pa
         }
         output.write_all(&buffer[..read]).map_err(|error| format!("écriture de la copie : {error}"))?;
         done += read as u64;
-        patch::report(progress, "Traduction", "copie du jeu", done, total);
+        patch::report(progress, step, "copie du jeu", done, total);
     }
     output.set_len(plan.taille).map_err(text)?;
     let wrong = || "Le patch ne correspond pas à cet ISO.".to_string();
@@ -262,7 +352,7 @@ fn write_copy(iso: &Path, archive: &Path, disc: usize, partial: &Path, work: &Pa
         output.seek(SeekFrom::Start(piece.a)).map_err(text)?;
         output.write_all(&result).map_err(|error| format!("écriture de la copie : {error}"))?;
         done += piece.n;
-        patch::report(progress, "Traduction", "textes et images", done, total);
+        patch::report(progress, step, "textes et images", done, total);
     }
     output.sync_all().map_err(text)
 }
@@ -301,20 +391,20 @@ mod tests {
         // "45" + "FR" + "6" at 8: longer than the original.
         let piece = |hash: String| format!(r#"{{"jeu":"ULES-01556","sha1":"","taille":13,"morceaux":[{{"a":8,"n":5,"de":[4,4],"ops":[0,3],"sha256":"{hash}"}}]}}"#);
         archive(&zip, &piece(hex::encode(Sha256::digest(b"45FR6"))), &[[0, 0, 2], [1, 1, 2], [0, 2, 1]], b"xFRx");
-        let target = apply(&iso, &zip, 0, &output(&iso), &folder, &Shared::default()).unwrap();
+        let target = apply(&iso, &zip, 0, &output(&iso), &folder, "", &Shared::default()).unwrap();
         assert_eq!(target.file_name().unwrap(), "Jeu [FR].iso");
         assert_eq!(fs::read(&target).unwrap(), b"0123456745FR6");
         assert_eq!(fs::read(&iso).unwrap(), b"0123456789");
         // A piece that is not what was built: nothing is left, and the last good copy stays.
         archive(&zip, &piece("00".into()), &[[0, 0, 2], [1, 1, 2], [0, 2, 1]], b"xFRx");
-        assert!(apply(&iso, &zip, 0, &target, &folder, &Shared::default()).is_err());
+        assert!(apply(&iso, &zip, 0, &target, &folder, "", &Shared::default()).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"0123456745FR6");
         assert!(!folder.join("Jeu [FR].iso.part").exists());
         // Two discs in one patch, over the same French data.
         let several = format!(r#"{{"disques":[{},{}]}}"#, piece("00".into()), piece(hex::encode(Sha256::digest(b"45FR6"))));
         archive(&zip, &several, &[[0, 0, 2], [1, 1, 2], [0, 2, 1]], b"xFRx");
-        apply(&iso, &zip, 1, &target, &folder, &Shared::default()).unwrap();
-        assert!(apply(&iso, &zip, 2, &target, &folder, &Shared::default()).is_err());
+        apply(&iso, &zip, 1, &target, &folder, "", &Shared::default()).unwrap();
+        assert!(apply(&iso, &zip, 2, &target, &folder, "", &Shared::default()).is_err());
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -322,8 +412,8 @@ mod tests {
     fn says_why_a_file_is_refused() {
         let folder = folder("refus");
         let file = folder.join("a.iso");
-        let plan = |jeu: &str, good: &[u8]| Plan { jeu: jeu.into(), sha1: hex::encode(Sha1::digest(good)), taille: 0, morceaux: Vec::new() };
-        let discs = [plan("ULES-01556", b"le bon"), plan("ULES-01557", b"le second")];
+        let one = |id: &str, good: &[u8]| Disc { id: id.into(), sha1: hex::encode(Sha1::digest(good)) };
+        let discs = [one("ULES-01556", b"le bon"), one("ULES-01557", b"le second")];
         assert_eq!({ fs::write(&file, b"le second").unwrap(); recognise(&file, &discs, &Shared::default()) }, Ok(1));
         let why = |bytes: &[u8]| {
             fs::write(&file, bytes).unwrap();
@@ -334,6 +424,11 @@ mod tests {
         assert!(why(b"....ULUS-10540|0000").contains("Ce disque est ULUS-10540"));
         assert!(why(b"....ULES-01556|0000").contains("modifié"));
         assert!(why(b"autre chose").contains("n'est pas l'ISO"));
+        // The beginning alone tells the disc, or refuses it before the whole file is read.
+        fs::write(&file, b"....ULES-01557|0000").unwrap();
+        assert_eq!(glance(&file, &discs), Ok(1));
+        fs::write(&file, b"....ULUS-10540|0000").unwrap();
+        assert!(check(&file, &discs).err().unwrap().unknown[0].contains("ULUS-10540"));
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -346,9 +441,10 @@ mod tests {
         let start = std::time::Instant::now();
         let mut plan = String::new();
         zip::ZipArchive::new(File::open(path("PSP_ZIP")).unwrap()).unwrap().by_name("psp.json").unwrap().read_to_string(&mut plan).unwrap();
-        let disc = recognise(&path("PSP_ISO"), &plans(&plan).unwrap(), &Shared::default()).unwrap();
+        let discs: Vec<Disc> = plans(&plan).unwrap().into_iter().map(|plan| Disc { id: plan.jeu, sha1: plan.sha1 }).collect();
+        let disc = recognise(&path("PSP_ISO"), &discs, &Shared::default()).unwrap();
         println!("reconnu en {:?}", start.elapsed());
-        apply(&path("PSP_ISO"), &path("PSP_ZIP"), disc, &path("PSP_OUT"), &folder, &Shared::default()).unwrap();
+        apply(&path("PSP_ISO"), &path("PSP_ZIP"), disc, &path("PSP_OUT"), &folder, "", &Shared::default()).unwrap();
         println!("écrit en {:?}", start.elapsed());
         fs::remove_dir_all(folder).unwrap();
     }

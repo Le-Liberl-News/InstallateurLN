@@ -663,9 +663,31 @@ fn version_tabs(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &The
     wanted
 }
 
+/// A warning in its amber frame.
+fn disclaimer(ui: &mut egui::Ui, theme: &Theme, text: &str) {
+    ui.add_space(8.0);
+    let amber = Color32::from_rgb(0xd9, 0x9a, 0x2b);
+    egui::Frame::new().fill(alpha(amber, 0.13)).stroke(Stroke::new(1.0, alpha(amber, 0.7))).inner_margin(10.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            let (spot, _) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::hover());
+            motion::icon_on(ui.painter(), Icon::Warning, spot.center(), 16.0, mix(amber, theme.ink, 0.25), theme.bg);
+            ui.add(egui::Label::new(RichText::new(text).size(14.0).color(theme.ink)).wrap());
+        });
+    });
+}
+
 /// The PSP version: the player's ISO gets a French copy.
 fn psp_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, game: &'static crate::games::Game, theme: &Theme) {
     let release = app.psp_release(game, ui.ctx());
+    // A test version's disclaimer, as written on the platform.
+    if let Some(Ok(Some(release))) = &release
+        && release.test
+        && !release.warning.trim().is_empty()
+    {
+        disclaimer(ui, theme, release.warning.trim());
+        ui.add_space(14.0);
+    }
     let ours = app.job.as_ref().filter(|job| job.kind == app::JobKind::Psp && job.project == project.id).map(|job| job.shared.clone());
     if let Some(shared) = ours {
         job_progress(app, ui, theme);
@@ -679,17 +701,14 @@ fn psp_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, game: &'static
             Some(Err(_)) => "SERVEUR INJOIGNABLE",
             Some(Ok(None)) => "PAS ENCORE PUBLIÉ",
             Some(Ok(Some(_))) if app.job.is_some() => "INSTALLATION EN COURS",
-            Some(Ok(Some(_))) => "CHOISIR MON ISO",
+            Some(Ok(Some(_))) => "PATCHER MON JEU",
         };
         let at = ui.cursor().min;
         ui.allocate_exact_size(vec2(10.0, 56.0), Sense::hover());
         let painter = ui.painter().clone();
         let ready = matches!(&release, Some(Ok(Some(_)))) && app.job.is_none();
-        if slant_button(ui, &painter, Id::new(("psp", &project.id)), at, label, theme, ready, 1.0, app.now)
-            && let Some(Ok(Some(release))) = &release
-            && let Some(iso) = crate::folder::pick_file(&format!("ISO PSP de {}", game.name), "ISO PSP", "iso")
-        {
-            app.start_psp(ui.ctx(), project, release.clone(), iso);
+        if slant_button(ui, &painter, Id::new(("psp", &project.id)), at, label, theme, ready, 1.0, app.now) {
+            pick_floppies(app, ui.ctx(), project);
         }
         if let Some(outcome) = app.outcomes.get(&project.id).filter(|outcome| outcome.kind == app::JobKind::Psp) {
             ui.add_space(6.0);
@@ -698,7 +717,7 @@ fn psp_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, game: &'static
     }
     let Some(Ok(Some(release))) = release else { return };
     ui.add_space(26.0);
-    ui.label(RichText::new("DERNIÈRE VERSION · EXPÉRIMENTALE").font(motion::semibold(13.0)).color(theme.muted));
+    ui.label(RichText::new(if release.test { "VERSION DE TEST" } else { "DERNIÈRE VERSION" }).font(motion::semibold(13.0)).color(theme.muted));
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover());
     motion::shadowed(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, &release.date(), motion::display(48.0), theme.accent, alpha(theme.accent2, 0.7), 3.4);
     ui.style_mut().text_styles.insert(egui::TextStyle::Body, motion::body(17.0));
@@ -761,20 +780,51 @@ pub fn pick_floppies(app: &mut App, _context: &egui::Context, _project: &Project
     let now = app.now;
     if let Some(page) = &mut app.page {
         page.floppies = Some((now, Vec::new()));
+        page.checking.clear();
     }
 }
 
 /// The floppies panel: each floppy the patch expects, ticked when a chosen file holds it (by
 /// its SHA-1, or Dragon Slayer's own recognition), so what is missing shows at once. Files come
 /// from the picker or are dropped on the window; the patch runs once every floppy is there.
+/// The PSP version's discs are ticked there too: their ISOs are read whole in the background, and the discs are
+/// independent, so the patch runs with those the player has.
 fn floppies_dialog(app: &mut App, context: &egui::Context, screen: Rect, project: &Project, theme: &Theme) {
     let Some(opened) = app.page.as_ref().and_then(|page| page.floppies.as_ref()).map(|(opened, _)| *opened) else { return };
-    let Some(recipe) = app.recipe(project) else { return };
-    let expected = crate::retro::expected(&recipe);
+    let iso = match project.game.filter(|_| app.page.as_ref().is_some_and(|page| page.psp)) {
+        Some(game) => match app.psp_release(game, context) {
+            Some(Ok(Some(release))) => Some(release),
+            _ => return,
+        },
+        None => None,
+    };
+    let recipe = app.recipe(project);
+    let expected = match (&iso, &recipe) {
+        (Some(release), _) => release.labels(),
+        (None, Some(recipe)) => crate::retro::expected(recipe),
+        (None, None) => return,
+    };
+    // The ISOs read since the last frame.
+    if let Some(page) = &mut app.page
+        && let Some((_, files)) = &mut page.floppies
+    {
+        page.checking.retain(|checking| {
+            let Some(file) = checking.result() else { return true };
+            files.push(file);
+            false
+        });
+    }
+    let checking: Vec<(usize, String, f32)> = app.page.iter().flat_map(|page| &page.checking).map(|checking| {
+        let progress = checking.progress.lock().unwrap();
+        (checking.disc, checking.name.clone(), progress.done as f32 / progress.total.max(1) as f32)
+    }).collect();
+    if !checking.is_empty() {
+        app.moving = true;
+    }
     let mut add: Vec<std::path::PathBuf> = context.input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_path_buf()).collect());
     let files = app.page.as_ref().and_then(|page| page.floppies.as_ref()).map(|(_, files)| files.clone()).unwrap_or_default();
     let found_by = |index: usize| files.iter().find(|file| file.found.contains(&index));
-    let complete = (0..expected.len()).all(|index| found_by(index).is_some());
+    let ready = if iso.is_some() { checking.is_empty() && !files.iter().all(|file| file.found.is_empty()) } else { (0..expected.len()).all(|index| found_by(index).is_some()) };
     let strangers: Vec<&crate::retro::Checked> = files.iter().filter(|file| !file.unknown.is_empty()).collect();
     let p = ease_out_quint(app.progress(opened, 0.3));
     let text = clamp01((p - 0.5) * 2.0);
@@ -798,19 +848,27 @@ fn floppies_dialog(app: &mut App, context: &egui::Context, screen: Rect, project
             let row = Rect::from_min_size(pos2(left, y), vec2(panel.width() - 80.0, 44.0));
             let file = found_by(index);
             let ok = file.is_some();
+            let reading = checking.iter().find(|(disc, ..)| *disc == index);
             fill(&clip, &slanted(row, SLANT * 0.2), alpha(if ok { theme.accent } else { theme.ink }, if ok { 0.12 } else { 0.05 } * text));
+            if let Some((_, _, share)) = reading {
+                let part = Rect::from_min_size(row.min, vec2(row.width() * share, row.height()));
+                fill(&clip, &slanted(part, SLANT * 0.2), alpha(theme.accent, 0.12 * text));
+            }
             // On the right, bare: a tick when it is there, a red cross when it is missing.
             let c = pos2(row.max.x - 30.0, row.center().y);
-            if ok {
+            if let Some((_, _, share)) = reading {
+                clip.text(c + vec2(12.0, 0.0), Align2::RIGHT_CENTER, format!("{:.0} %", share * 100.0), motion::display(18.0), alpha(theme.accent, text));
+            } else if ok {
                 motion::glow_dot(&clip, c, 4.0, alpha(theme.accent, 0.18 * text), 16.0);
                 clip.add(egui::Shape::line(vec![c + vec2(-8.0, 0.0), c + vec2(-3.0, 6.0), c + vec2(9.0, -7.0)], Stroke::new(3.0, alpha(theme.accent, text))));
             } else {
                 motion::icon(&clip, Icon::Close, c, 16.0, alpha(RED, text));
             }
             clip.text(pos2(row.min.x + 22.0, row.min.y + 7.0), Align2::LEFT_TOP, label, motion::semibold(15.0), alpha(theme.ink, text));
-            let detail = match file {
-                Some(file) => file.name.clone(),
-                None => "manquante".to_string(),
+            let detail = match (reading, file) {
+                (Some((_, name, _)), _) => name.clone(),
+                (None, Some(file)) => file.name.clone(),
+                (None, None) => if iso.is_some() { "manquant" } else { "manquante" }.to_string(),
             };
             clip.text(pos2(row.min.x + 22.0, row.min.y + 26.0), Align2::LEFT_TOP, detail, motion::body(12.5), alpha(if ok { theme.accent } else { theme.muted }, text));
             y += 52.0;
@@ -824,7 +882,7 @@ fn floppies_dialog(app: &mut App, context: &egui::Context, screen: Rect, project
                 let c = pos2(left + 26.0, y + 12.0);
                 motion::icon(&clip, Icon::Close, c, 14.0, alpha(RED, text));
                 clip.text(pos2(left + 52.0, y), Align2::LEFT_TOP, &file.name, motion::semibold(13.5), alpha(theme.ink, text));
-                let why = if file.found.is_empty() { format!("version non prise en charge · {}", file.unknown.join(", ")) } else { format!("en partie seulement · {}", file.unknown.join(", ")) };
+                let why = if iso.is_some() { file.unknown.join(", ") } else if file.found.is_empty() { format!("version non prise en charge · {}", file.unknown.join(", ")) } else { format!("en partie seulement · {}", file.unknown.join(", ")) };
                 clip.text(pos2(left + 52.0, y + 18.0), Align2::LEFT_TOP, why, motion::body(11.5), alpha(theme.muted, text));
                 y += 40.0;
             }
@@ -846,7 +904,7 @@ fn floppies_dialog(app: &mut App, context: &egui::Context, screen: Rect, project
         clip.text(pos2(choose.max.x + 16.0, choose.center().y), Align2::LEFT_CENTER, "ou glissez-les sur cette fenêtre", motion::body(13.0), alpha(theme.muted, text));
         y += 58.0;
         let at = pos2(left, y);
-        if slant_button(ui, &painter, Id::new("floppies-patch"), at, "PATCHER", theme, complete && app.job.is_none(), text, app.now) {
+        if slant_button(ui, &painter, Id::new("floppies-patch"), at, "PATCHER", theme, ready && app.job.is_none(), text, app.now) {
             patch = true;
         }
         let cancel = Rect::from_min_size(at + vec2(230.0, 6.0), vec2(120.0, 36.0));
@@ -859,7 +917,7 @@ fn floppies_dialog(app: &mut App, context: &egui::Context, screen: Rect, project
         if response.clicked() {
             close = true;
         }
-        if !complete {
+        if !ready && iso.is_none() {
             let missing = (0..expected.len()).filter(|index| found_by(*index).is_none()).count();
             clip.text(pos2(left, y + 54.0), Align2::LEFT_TOP, if missing == 1 { "Il manque 1 disquette.".to_string() } else { format!("Il manque {missing} disquettes.") }, motion::body(12.5), alpha(theme.muted, text));
         }
@@ -868,15 +926,32 @@ fn floppies_dialog(app: &mut App, context: &egui::Context, screen: Rect, project
         }
     });
     if pick {
-        if let Some(chosen) = rfd::FileDialog::new().set_title(format!("Disquettes de {}", project.title)).add_filter("Images disque PC-88", &["d88", "D88", "t88", "T88"]).pick_files() {
-            add.extend(chosen);
-        }
+        add.extend(match &iso {
+            Some(_) => crate::folder::pick_files(&format!("ISO PSP de {}", project.title), "ISO PSP", &["iso"]),
+            None => crate::folder::pick_files(&format!("Disquettes de {}", project.title), "Images disque PC-88", &["d88", "t88"]),
+        });
     }
     if !add.is_empty() {
-        if let Some((_, files)) = app.page.as_mut().and_then(|page| page.floppies.as_mut()) {
+        if let Some(page) = &mut app.page
+            && let Some((_, files)) = &mut page.floppies
+        {
             for path in add {
+                if let Some(release) = &iso {
+                    // A new choice takes the place of the refused files, and of the same disc's one.
+                    files.retain(|file| !file.found.is_empty() && file.path != path);
+                    match crate::psp::check(&path, &release.discs) {
+                        Ok(new) => {
+                            files.retain(|file| !file.found.contains(&new.disc));
+                            page.checking.retain(|old| old.disc != new.disc);
+                            page.checking.push(new);
+                        }
+                        Err(refused) => files.push(refused),
+                    }
+                    continue;
+                }
+                let Some(recipe) = &recipe else { continue };
                 if !files.iter().any(|file| file.path == path) {
-                    files.push(crate::retro::check(&recipe, &path));
+                    files.push(crate::retro::check(recipe, &path));
                 }
             }
         }
@@ -887,10 +962,18 @@ fn floppies_dialog(app: &mut App, context: &egui::Context, screen: Rect, project
         if let Some(page) = &mut app.page {
             page.floppies = None;
         }
-        app.start_floppies(context, index, disks);
+        match iso {
+            Some(release) => {
+                let mut isos: Vec<(std::path::PathBuf, usize)> = files.iter().filter_map(|file| Some((file.path.clone(), *file.found.first()?))).collect();
+                isos.sort_by_key(|(_, disc)| *disc);
+                app.start_psp(context, project, release, isos);
+            }
+            None => app.start_floppies(context, index, disks),
+        }
     } else if close {
         if let Some(page) = &mut app.page {
             page.floppies = None;
+            page.checking.clear();
         }
     }
 }
@@ -1136,6 +1219,9 @@ fn phase_of(step: &str, kind: app::JobKind) -> String {
     if step.starts_with("reconnexion") { return "RECONNEXION…".into(); }
     if step.starts_with("extraction") {
         return "EXTRACTION DES VOIX".into();
+    }
+    if step.starts_with("disque") {
+        return step.to_uppercase();
     }
     if step.starts_with("traduction") {
         return "TRADUCTION".into();
@@ -1709,16 +1795,7 @@ fn versions_picker(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &
     }
     // A test version's disclaimer, as written on the platform, with a warning sign.
     if let Some(warning) = chosen.filter(|release| release.test).map(|release| release.warning.trim().to_string()).filter(|warning| !warning.is_empty()) {
-        ui.add_space(8.0);
-        let amber = Color32::from_rgb(0xd9, 0x9a, 0x2b);
-        egui::Frame::new().fill(alpha(amber, 0.13)).stroke(Stroke::new(1.0, alpha(amber, 0.7))).inner_margin(10.0).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_top(|ui| {
-                let (spot, _) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::hover());
-                motion::icon_on(ui.painter(), Icon::Warning, spot.center(), 16.0, mix(amber, theme.ink, 0.25), theme.bg);
-                ui.add(egui::Label::new(RichText::new(warning).size(14.0).color(theme.ink)).wrap());
-            });
-        });
+        disclaimer(ui, theme, &warning);
     }
     ui.add_space(8.0);
 }

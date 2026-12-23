@@ -1,4 +1,4 @@
-//! Choosing a game's folder or its ISO: the usual dialogs, or Windows XP's (the usual ones appeared
+//! Choosing a game's folder or its discs: the usual dialogs, or Windows XP's (the usual ones appeared
 //! with Vista).
 
 use std::path::PathBuf;
@@ -12,13 +12,14 @@ pub fn pick(title: &str) -> Option<PathBuf> {
     rfd::FileDialog::new().set_title(title).pick_folder()
 }
 
-/// One file, by its extension ("iso").
-pub fn pick_file(title: &str, kind: &str, extension: &str) -> Option<PathBuf> {
+/// Files, by their extensions ("iso").
+pub fn pick_files(title: &str, kind: &str, extensions: &[&str]) -> Vec<PathBuf> {
     #[cfg(windows)]
     if win::before_vista() || std::env::var_os("LN_XP_FOLDER").is_some() {
-        return win::open(title, kind, extension);
+        return win::open(title, kind, extensions);
     }
-    rfd::FileDialog::new().set_title(title).add_filter(kind, &[extension, &extension.to_uppercase()]).pick_file()
+    let both: Vec<String> = extensions.iter().flat_map(|extension| [extension.to_string(), extension.to_uppercase()]).collect();
+    rfd::FileDialog::new().set_title(title).add_filter(kind, &both).pick_files().unwrap_or_default()
 }
 
 #[cfg(windows)]
@@ -100,14 +101,15 @@ mod win {
         status == 0 && version.major < 6
     }
 
-    pub fn open(title: &str, kind: &str, extension: &str) -> Option<PathBuf> {
+    pub fn open(title: &str, kind: &str, extensions: &[&str]) -> Vec<PathBuf> {
+        const ALLOW_MULTI_SELECT: u32 = 0x0200;
         const HIDE_READ_ONLY: u32 = 0x0004;
         const NO_CHANGE_DIR: u32 = 0x0008;
         const PATH_MUST_EXIST: u32 = 0x0800;
         const FILE_MUST_EXIST: u32 = 0x1000;
         const EXPLORER: u32 = 0x0008_0000;
         let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
-        let filter: Vec<u16> = format!("{kind}\0*.{extension}\0\0").encode_utf16().collect();
+        let filter: Vec<u16> = format!("{kind}\0*.{}\0\0", extensions.join(";*.")).encode_utf16().collect();
         let mut path = vec![0u16; 32768];
         // Everything not set below is zero or null: the dialog's defaults.
         let mut info: OpenFileName = unsafe { std::mem::zeroed() };
@@ -116,12 +118,15 @@ mod win {
         info.file = path.as_mut_ptr();
         info.file_length = path.len() as u32;
         info.title = title.as_ptr();
-        info.flags = HIDE_READ_ONLY | NO_CHANGE_DIR | PATH_MUST_EXIST | FILE_MUST_EXIST | EXPLORER;
+        info.flags = HIDE_READ_ONLY | NO_CHANGE_DIR | PATH_MUST_EXIST | FILE_MUST_EXIST | EXPLORER | ALLOW_MULTI_SELECT;
         if unsafe { GetOpenFileNameW(&mut info) } == 0 {
-            return None;
+            return Vec::new();
         }
-        let length = path.iter().position(|&unit| unit == 0).unwrap_or(0);
-        (length > 0).then(|| PathBuf::from(std::ffi::OsString::from_wide(&path[..length])))
+        // One file: its path. Several: their folder, then their names, each ended by a zero.
+        let mut parts = path.split(|&unit| unit == 0).take_while(|part| !part.is_empty()).map(|part| PathBuf::from(std::ffi::OsString::from_wide(part)));
+        let Some(first) = parts.next() else { return Vec::new() };
+        let names: Vec<PathBuf> = parts.collect();
+        if names.is_empty() { vec![first] } else { names.iter().map(|name| first.join(name)).collect() }
     }
 
     pub fn browse(title: &str) -> Option<PathBuf> {

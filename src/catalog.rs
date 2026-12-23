@@ -294,6 +294,10 @@ pub fn fetch() -> Option<Catalog> {
 pub fn count_download(id: &str) {
     let id = id.to_string();
     std::thread::spawn(move || {
+        // Tried on another platform (LN_PLATFORM): nothing real was downloaded.
+        if std::env::var_os("LN_PLATFORM").is_some() {
+            return;
+        }
         let _ = ureq::post(DOWNLOADS_URL).header("User-Agent", "InstallateurLiberlNews").send_form([("id", id.as_str())]);
     });
 }
