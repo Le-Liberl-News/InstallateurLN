@@ -102,11 +102,16 @@ impl Release {
         self.discs.iter().enumerate().map(|(index, disc)| if alone { format!("ISO du jeu · {}", disc.id) } else { format!("Disque {} · {}", index + 1, disc.id) }).collect()
     }
 
-    /// « 22/12/2026 »
+    /// « 22/12/2026 », or « 0.0.1 »
     pub fn date(&self) -> String {
-        let parts: Vec<&str> = self.version.split('.').collect();
-        if parts.len() < 3 { self.version.clone() } else { format!("{}/{}/{}", parts[2], parts[1], parts[0]) }
+        date(&self.version)
     }
+}
+
+fn date(version: &str) -> String {
+    let parts: Vec<&str> = version.split('.').collect();
+    // A number typed on the platform (« 0.0.1 ») is shown as it is.
+    if parts.len() < 3 || parts[0].len() != 4 { version.to_string() } else { format!("{}/{}/{}", parts[2], parts[1], parts[0]) }
 }
 
 #[derive(Deserialize)]
@@ -430,6 +435,13 @@ mod tests {
         fs::write(&file, b"....ULUS-10540|0000").unwrap();
         assert!(check(&file, &discs).err().unwrap().unknown[0].contains("ULUS-10540"));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn shows_a_date_or_the_version_typed() {
+        for (version, shown) in [("2026.12.22.1600", "22/12/2026"), ("0.0.1", "0.0.1"), ("1.0", "1.0")] {
+            assert_eq!(date(version), shown);
+        }
     }
 
     /// The real ISO and patch (PSP_ISO, PSP_ZIP), the copy written to PSP_OUT.
