@@ -449,6 +449,11 @@ fn action_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &The
         related(app, ui, project, theme);
         return;
     };
+    if !game.psp_disc.is_empty() && version_tabs(app, ui, project, theme) {
+        psp_panel(app, ui, project, game, theme);
+        related(app, ui, project, theme);
+        return;
+    }
     let release = app.release(project);
     let state = app.games.get(game.project);
     let installed = state.map(|state| state.installed.clone()).unwrap_or(Installed::Nothing);
@@ -473,9 +478,6 @@ fn action_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &The
     }
     if game.voices {
         voices_row(app, ui, project, folder.as_ref().map(|(path, _)| path.clone()), theme);
-    }
-    if game.psp {
-        psp_row(app, ui, project, game, theme);
     }
     if open_folder {
         if let Some((path, _)) = &folder {
@@ -626,32 +628,88 @@ fn voices_row(app: &mut App, ui: &mut egui::Ui, project: &Project, folder: Optio
     }
 }
 
-/// The PSP version: the player's ISO gets a French copy. Nothing while there is no patch for it.
-fn psp_row(app: &mut App, ui: &mut egui::Ui, project: &Project, game: &'static crate::games::Game, theme: &Theme) {
-    let Some(Ok(Some(release))) = app.psp_release(game, ui.ctx()) else { return };
-    ui.add_space(22.0);
-    heading(ui, "VERSION PSP · EXPÉRIMENTALE", theme);
-    ui.label(RichText::new(format!("Patch du {} · disque européen ULES-01556", release.date())).size(13.0).color(theme.muted));
-    // Its own progress and outcome, here: the button above is the PC patch's.
-    if let Some(job) = app.job.as_ref().filter(|job| job.kind == app::JobKind::Psp && job.project == project.id) {
-        let shared = job.shared.clone();
+/// The versions of a game, one tab each: the PC's (its patch, its voices), the PSP's. Whether the PSP's is chosen.
+fn version_tabs(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &Theme) -> bool {
+    let chosen = app.page.as_ref().is_some_and(|page| page.psp);
+    let mut wanted = chosen;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
+    let slide = ui.ctx().animate_bool_with_time(Id::new(("version", &project.id)), chosen, if app.reduced { 0.0 } else { 0.18 });
+    let half = rect.width() / 2.0;
+    let plate = Rect::from_min_size(rect.min + vec2(half * slide, 0.0), vec2(half, rect.height()));
+    fill(ui.painter(), &slanted(rect, SLANT), alpha(theme.accent, 0.12));
+    fill(ui.painter(), &slanted(plate, SLANT), theme.accent);
+    for (psp, icon, size, label) in [(false, Icon::Computer, 19.0, "PC"), (true, Icon::Psp, 32.0, "PSP")] {
+        let spot = Rect::from_min_size(rect.min + vec2(if psp { half } else { 0.0 }, 0.0), vec2(half, rect.height()));
+        let response = ui.interact(spot, Id::new(("version", &project.id, psp)), Sense::click());
+        let on = if psp { slide } else { 1.0 - slide };
+        let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
+        let colour = mix(alpha(theme.ink, 0.7 + 0.3 * hover), theme.bg, on);
+        let font = motion::semibold(15.0);
+        let total = size + 10.0 + spaced_width(ui.painter(), label, &font, 1.8);
+        let x = spot.center().x - total / 2.0;
+        motion::icon(ui.painter(), icon, pos2(x + size / 2.0, spot.center().y), size, colour);
+        spaced(ui.painter(), pos2(x + size + 10.0, spot.center().y), label, &font, colour, 1.8);
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if response.clicked() {
+            wanted = psp;
+        }
+    }
+    if wanted != chosen && let Some(page) = &mut app.page {
+        page.psp = wanted;
+    }
+    ui.add_space(20.0);
+    wanted
+}
+
+/// The PSP version: the player's ISO gets a French copy.
+fn psp_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, game: &'static crate::games::Game, theme: &Theme) {
+    let release = app.psp_release(game, ui.ctx());
+    let ours = app.job.as_ref().filter(|job| job.kind == app::JobKind::Psp && job.project == project.id).map(|job| job.shared.clone());
+    if let Some(shared) = ours {
         job_progress(app, ui, theme);
         let cancelled = shared.lock().unwrap().cancel;
         if !cancelled && link(ui, "Annuler", theme.muted).clicked() {
             shared.lock().unwrap().cancel = true;
         }
-        return;
+    } else {
+        let label = match &release {
+            None => "RECHERCHE…",
+            Some(Err(_)) => "SERVEUR INJOIGNABLE",
+            Some(Ok(None)) => "PAS ENCORE PUBLIÉ",
+            Some(Ok(Some(_))) if app.job.is_some() => "INSTALLATION EN COURS",
+            Some(Ok(Some(_))) => "CHOISIR MON ISO",
+        };
+        let at = ui.cursor().min;
+        ui.allocate_exact_size(vec2(10.0, 56.0), Sense::hover());
+        let painter = ui.painter().clone();
+        let ready = matches!(&release, Some(Ok(Some(_)))) && app.job.is_none();
+        if slant_button(ui, &painter, Id::new(("psp", &project.id)), at, label, theme, ready, 1.0, app.now)
+            && let Some(Ok(Some(release))) = &release
+            && let Some(iso) = crate::folder::pick_file(&format!("ISO PSP de {}", game.name), "ISO PSP", "iso")
+        {
+            app.start_psp(ui.ctx(), project, release.clone(), iso);
+        }
+        if let Some(outcome) = app.outcomes.get(&project.id).filter(|outcome| outcome.kind == app::JobKind::Psp) {
+            ui.add_space(6.0);
+            ui.label(RichText::new(&outcome.text).size(13.0).color(if outcome.ok { mix(theme.accent, theme.ink, 0.4) } else { RED }));
+        }
     }
-    let size = format!("{} Mo", release.size / 1_000_000);
-    if outline_button(ui, &format!("CHOISIR MON ISO · {size}"), app.job.is_none(), theme)
-        && let Some(iso) = crate::folder::pick_file(&format!("ISO PSP de {}", game.name), "ISO PSP", "iso")
-    {
-        app.start_psp(ui.ctx(), project, release, iso);
-    }
-    if let Some(outcome) = app.outcomes.get(&project.id).filter(|outcome| outcome.kind == app::JobKind::Psp) {
-        ui.add_space(6.0);
-        ui.label(RichText::new(&outcome.text).size(13.0).color(if outcome.ok { mix(theme.accent, theme.ink, 0.4) } else { RED }));
-    }
+    let Some(Ok(Some(release))) = release else { return };
+    ui.add_space(26.0);
+    ui.label(RichText::new("DERNIÈRE VERSION · EXPÉRIMENTALE").font(motion::semibold(13.0)).color(theme.muted));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover());
+    motion::shadowed(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, &release.date(), motion::display(48.0), theme.accent, alpha(theme.accent2, 0.7), 3.4);
+    ui.style_mut().text_styles.insert(egui::TextStyle::Body, motion::body(17.0));
+    egui::Grid::new(("psp-facts", &project.id)).num_columns(2).spacing([18.0, 7.0]).show(ui, |ui| {
+        ui.label(RichText::new("Disque").color(theme.muted));
+        ui.label(game.psp_disc);
+        ui.end_row();
+        ui.label(RichText::new("Taille").color(theme.muted));
+        ui.label(format!("{} Mo", release.size / 1_000_000));
+        ui.end_row();
+    });
 }
 
 /// A secondary action: a slanted outline that fills under the mouse.

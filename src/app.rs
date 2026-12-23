@@ -82,6 +82,8 @@ pub struct Page {
     pub tab: Tab,
     pub tab_changed: f64,
     pub tab_direction: f32,
+    /// The version of the game its column shows (page.rs, version_tabs).
+    pub psp: bool,
     pub opened: f64,
     pub scroll: f32,
     pub scroll_target: f32,
@@ -461,6 +463,7 @@ impl App {
             tab: Tab::Overview,
             tab_changed: -10.0,
             tab_direction: 1.0,
+            psp: false,
             opened: self.now,
             scroll: 0.0,
             scroll_target: 0.0,

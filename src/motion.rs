@@ -594,6 +594,9 @@ pub enum Icon {
     Account,
     /// A warning (a triangle and its mark).
     Warning,
+    /// The versions of a game: a screen on its foot, the handheld.
+    Computer,
+    Psp,
 }
 
 /// A filled outline seen whole from its centre (fan of triangles), with a thin stroke of the same
@@ -718,6 +721,25 @@ pub fn icon(painter: &Painter, icon: Icon, c: Pos2, s: f32, colour: Color32) {
                 c + vec2(a.cos() * h * 0.85, h * 1.0 + a.sin() * h * 0.95)
             }).collect();
             silhouette(painter, c + vec2(0.0, h * 0.6), &shoulders, colour);
+        }
+        Icon::Computer => {
+            let screen = Rect::from_center_size(c - vec2(0.0, h * 0.2), vec2(s, s * 0.68));
+            painter.rect_stroke(screen, h * 0.12, stroke, egui::StrokeKind::Middle);
+            painter.line_segment([pos2(c.x, screen.max.y), c + vec2(0.0, h * 0.8)], stroke);
+            painter.line_segment([c + vec2(-h * 0.45, h * 0.8), c + vec2(h * 0.45, h * 0.8)], stroke);
+        }
+        Icon::Psp => {
+            // Its wide body with round ends, the screen, the cross on the left, the four buttons on the right.
+            let body = Rect::from_center_size(c, vec2(s, s * 0.46));
+            painter.rect_stroke(body, body.height() * 0.5, stroke, egui::StrokeKind::Middle);
+            painter.rect_filled(Rect::from_center_size(c, vec2(s * 0.5, s * 0.3)), 0.0, colour);
+            let arm = s * 0.055;
+            for (dx, dy) in [(arm, 0.0), (0.0, arm)] {
+                painter.line_segment([c + vec2(-h * 0.74 - dx, -dy), c + vec2(-h * 0.74 + dx, dy)], Stroke::new(s * 0.04, colour));
+            }
+            for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                painter.circle_filled(c + vec2(h * 0.74 + dx * arm, dy * arm), s * 0.024, colour);
+            }
         }
         Icon::Warning => {
             let points = vec![c + vec2(0.0, -h), c + vec2(h * 1.1, h * 0.9), c + vec2(-h * 1.1, h * 0.9)];
