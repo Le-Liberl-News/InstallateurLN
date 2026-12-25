@@ -688,7 +688,7 @@ fn psp_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, game: &'static
         disclaimer(ui, theme, release.warning.trim());
         ui.add_space(14.0);
     }
-    let ours = app.job.as_ref().filter(|job| job.kind == app::JobKind::Psp && job.project == project.id).map(|job| job.shared.clone());
+    let ours = app.job.as_ref().filter(|job| matches!(job.kind, app::JobKind::Psp | app::JobKind::PspVoices) && job.project == project.id).map(|job| job.shared.clone());
     if let Some(shared) = ours {
         job_progress(app, ui, theme);
         let cancelled = shared.lock().unwrap().cancel;
@@ -710,7 +710,7 @@ fn psp_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, game: &'static
         if slant_button(ui, &painter, Id::new(("psp", &project.id)), at, label, theme, ready, 1.0, app.now) {
             pick_floppies(app, ui.ctx(), project);
         }
-        if let Some(outcome) = app.outcomes.get(&project.id).filter(|outcome| outcome.kind == app::JobKind::Psp) {
+        if let Some(outcome) = app.outcomes.get(&project.id).filter(|outcome| matches!(outcome.kind, app::JobKind::Psp | app::JobKind::PspVoices)) {
             ui.add_space(6.0);
             ui.label(RichText::new(&outcome.text).size(13.0).color(if outcome.ok { mix(theme.accent, theme.ink, 0.4) } else { RED }));
         }
@@ -729,6 +729,32 @@ fn psp_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, game: &'static
         ui.label(format!("{} Mo", release.size / 1_000_000));
         ui.end_row();
     });
+    // Optional PSP voice pack: reuses the PC SoraVoice release (or already-installed PC voice/ folder).
+    if let Some(pak) = crate::psp_voices::pak_name(game) {
+        let local_voices = app
+            .games
+            .get(game.project)
+            .and_then(|state| state.folder.as_ref())
+            .map(|(folder, _)| folder.join("voice").join("ed_voice.dll").is_file() && folder.join("voice").join("ogg").is_dir())
+            .unwrap_or(false);
+        let remote_voices = matches!(app.voice_release(project), Some(Ok(Some(_))));
+        if local_voices || remote_voices {
+            ui.add_space(22.0);
+            ui.label(RichText::new("VOIX JAPONAISES (OPTIONNEL)").font(motion::semibold(13.0)).color(theme.muted));
+            ui.add_space(4.0);
+            let note = if local_voices {
+                format!("Adapte vos voix PC déjà installées en {pak} (aucun téléchargement). À placer dans PSP/SAVEDATA/SKY_VOICE/.")
+            } else {
+                format!("Adapte automatiquement les voix PC en {pak} (à placer dans PSP/SAVEDATA/SKY_VOICE/).")
+            };
+            ui.label(RichText::new(note).size(13.0).color(theme.muted));
+            if outline_button(ui, "CRÉER LE PACK VOIX PSP", app.job.is_none(), theme) {
+                if let Some(dest) = crate::folder::pick("Dossier où créer SKY_VOICE (ex. PSP/SAVEDATA)") {
+                    app.start_psp_voices(ui.ctx(), project, dest);
+                }
+            }
+        }
+    }
 }
 
 /// A secondary action: a slanted outline that fills under the mouse.
@@ -1033,7 +1059,7 @@ fn install_control(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &
     let installed = state.map(|state| state.installed.clone()).unwrap_or(Installed::Nothing);
     let has_folder = state.is_some_and(|state| state.folder.is_some());
     let interrupted = state.is_some_and(|state| state.interrupted);
-    let ours = app.job.as_ref().filter(|job| job.project == project.id && job.kind != app::JobKind::Psp).map(|job| {
+    let ours = app.job.as_ref().filter(|job| job.project == project.id && !matches!(job.kind, app::JobKind::Psp | app::JobKind::PspVoices)).map(|job| {
         let progress = job.shared.lock().unwrap();
         let step = if progress.cancel { "Annulation".to_string() } else { progress.step.clone() };
         (step, progress.detail.clone(), progress.fraction(), job.kind)
@@ -1044,7 +1070,7 @@ fn install_control(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &
         progress.cancellable && !progress.cancel
     });
     let other = app.job.is_some() && ours.is_none();
-    let outcome = app.outcomes.get(&project.id).filter(|outcome| outcome.kind != app::JobKind::Psp).map(|outcome| (outcome.ok, outcome.text.clone(), outcome.at, outcome.kind));
+    let outcome = app.outcomes.get(&project.id).filter(|outcome| !matches!(outcome.kind, app::JobKind::Psp | app::JobKind::PspVoices)).map(|outcome| (outcome.ok, outcome.text.clone(), outcome.at, outcome.kind));
     let since_outcome = outcome.as_ref().map(|(_, _, at, _)| (app.now - at) as f32).unwrap_or(99.0);
     let celebrating = matches!(outcome, Some((true, ..))) && since_outcome < 1.9 && !app.reduced;
     if celebrating {
@@ -1217,6 +1243,9 @@ fn phase_of(step: &str, kind: app::JobKind) -> String {
     }
     let step = step.to_lowercase();
     if step.starts_with("reconnexion") { return "RECONNEXION…".into(); }
+    if step.starts_with("conversion") {
+        return "CONVERSION DES VOIX".into();
+    }
     if step.starts_with("extraction") {
         return "EXTRACTION DES VOIX".into();
     }

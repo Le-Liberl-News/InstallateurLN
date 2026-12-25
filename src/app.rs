@@ -121,6 +121,8 @@ pub enum JobKind {
     Floppies,
     /// The French copy of a PSP version's ISO.
     Psp,
+    /// Optional PSP voice pack (fc_voice.pak / sc_voice.pak) adapted from the PC voices.
+    PspVoices,
 }
 
 pub struct Job {
@@ -525,7 +527,7 @@ impl App {
                 None => Err("Les voix de ce jeu ne sont pas encore disponibles.".into()),
             },
             JobKind::RemoveVoices => crate::voices::uninstall(&folder),
-            JobKind::Floppies | JobKind::Psp => Err(String::new()),
+            JobKind::Floppies | JobKind::Psp | JobKind::PspVoices => Err(String::new()),
         });
     }
 
@@ -541,6 +543,20 @@ impl App {
             // A game on several discs is counted once, and apart from its PC version.
             if isos.iter().any(|(_, disc)| *disc == 0) {
                 crate::catalog::count_download(&format!("{id}-psp"));
+            }
+            Ok(message)
+        });
+    }
+
+    /// Builds `<dest>/SKY_VOICE/<fc|sc>_voice.pak` from the local PC voices or the PC voice release.
+    pub fn start_psp_voices(&mut self, context: &egui::Context, project: &Project, dest: PathBuf) {
+        let Some(game) = project.game else { return };
+        let pc_folder = self.games.get(game.project).and_then(|state| state.folder.as_ref().map(|(folder, _)| folder.clone()));
+        let voices = self.voice_release(project).and_then(Result::ok).flatten();
+        self.spawn(context, project.id.clone(), JobKind::PspVoices, move |progress| {
+            let (message, pak) = crate::psp_voices::build_pack(game, &dest, pc_folder.as_deref(), voices.as_ref(), progress)?;
+            if let Some(folder) = pak.parent() {
+                open_folder(folder);
             }
             Ok(message)
         });

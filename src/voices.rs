@@ -46,7 +46,7 @@ pub enum VoiceState {
 
 const VERSION_FILE: &str = "version-voix.txt";
 
-fn url(project: &str) -> String {
+pub(crate) fn url(project: &str) -> String {
     format!("{}?project={project}&channel=voices", patch::api())
 }
 
