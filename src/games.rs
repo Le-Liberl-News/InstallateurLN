@@ -33,6 +33,8 @@ pub struct Game {
     pub voices: bool,
     /// The discs its PSP version is made from ("ULES-01556"), patched on the player's ISO (psp.rs). Empty: no PSP version.
     pub psp_disc: &'static str,
+    /// Its remake, another game on the disk with its own patch (remake.rs).
+    pub remake: Option<&'static Game>,
     /// When its patch comes out, while it is announced (countdown.rs).
     pub release_at: Option<crate::countdown::Moment>,
 }
@@ -48,40 +50,46 @@ fn leak(text: &str) -> &'static str {
     Box::leak(text.to_string().into_boxed_str())
 }
 
+/// One game of the catalogue; `project` when it is another version of that project's game.
+fn read(item: &Value, project: Option<&str>) -> Option<Game> {
+    let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let project = project.map(str::to_string).unwrap_or_else(|| text("project"));
+    let exe = text("exe");
+    if project.is_empty() || exe.is_empty() {
+        return None;
+    }
+    let optional = |key: &str| Some(text(key)).filter(|value| !value.is_empty());
+    let old_patch: Vec<String> = item
+        .get("old_patch")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    Some(Game {
+        project: leak(&project),
+        catalogue: optional("catalogue").map(|value| leak(&value)),
+        after: optional("after").map(|value| leak(&value)),
+        name: leak(&text("name")),
+        steam_id: item.get("steam_id").and_then(Value::as_u64).unwrap_or(0) as u32,
+        gog_id: item.get("gog_id").and_then(Value::as_u64).unwrap_or(0),
+        steam_folder: leak(&text("steam_folder")),
+        marker: leak(&optional("marker").unwrap_or_else(|| exe.clone())),
+        exe: leak(&exe),
+        old_patch: Box::leak(old_patch.iter().map(|file| leak(file)).collect::<Vec<_>>().into_boxed_slice()),
+        voices: item.get("voices").and_then(Value::as_bool).unwrap_or(false),
+        psp_disc: leak(&text("psp_disc")),
+        remake: item.get("remake").and_then(|remake| read(remake, Some(&project))).map(|remake| &*Box::leak(Box::new(remake))),
+        release_at: crate::countdown::Moment::parse(&text("release_at")),
+    })
+}
+
 /// The games of a catalogue (its "games"), in its order.
 pub fn from_catalogue(launcher: &Value) -> Vec<&'static Game> {
     let mut games = Vec::new();
     for item in launcher.get("games").and_then(Value::as_array).into_iter().flatten() {
-        let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string();
-        let project = text("project");
-        let exe = text("exe");
-        if project.is_empty() || exe.is_empty() {
-            continue;
-        }
-        let optional = |key: &str| Some(text(key)).filter(|value| !value.is_empty());
-        let old_patch: Vec<String> = item
-            .get("old_patch")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect();
-        let candidate = Game {
-            project: leak(&project),
-            catalogue: optional("catalogue").map(|value| leak(&value)),
-            after: optional("after").map(|value| leak(&value)),
-            name: leak(&text("name")),
-            steam_id: item.get("steam_id").and_then(Value::as_u64).unwrap_or(0) as u32,
-            gog_id: item.get("gog_id").and_then(Value::as_u64).unwrap_or(0),
-            steam_folder: leak(&text("steam_folder")),
-            marker: leak(&optional("marker").unwrap_or_else(|| exe.clone())),
-            exe: leak(&exe),
-            old_patch: Box::leak(old_patch.iter().map(|file| leak(file)).collect::<Vec<_>>().into_boxed_slice()),
-            voices: item.get("voices").and_then(Value::as_bool).unwrap_or(false),
-            psp_disc: leak(&text("psp_disc")),
-            release_at: crate::countdown::Moment::parse(&text("release_at")),
-        };
+        let Some(candidate) = read(item, None) else { continue };
         let mut known = registry().lock().unwrap();
         let game = match known.iter().position(|game| game.project == candidate.project) {
             Some(index) if *known[index] == candidate => known[index],

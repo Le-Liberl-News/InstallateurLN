@@ -597,6 +597,8 @@ pub enum Icon {
     /// The versions of a game: a screen on its foot, the handheld.
     Computer,
     Psp,
+    /// The remake: a four-pointed gleam and a small one.
+    Gleam,
 }
 
 /// A filled outline seen whole from its centre (fan of triangles), with a thin stroke of the same
@@ -739,6 +741,12 @@ pub fn icon(painter: &Painter, icon: Icon, c: Pos2, s: f32, colour: Color32) {
             }
             for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
                 painter.circle_filled(c + vec2(h * 0.74 + dx * arm, dy * arm), s * 0.024, colour);
+            }
+        }
+        Icon::Gleam => {
+            for (at, size) in [(vec2(-h * 0.2, h * 0.15), h * 0.85), (vec2(h * 0.68, -h * 0.62), h * 0.38)] {
+                let points: Vec<Pos2> = (0..8).map(|k| c + at + Vec2::angled(k as f32 * std::f32::consts::FRAC_PI_4) * if k % 2 == 0 { size } else { size * 0.32 }).collect();
+                silhouette(painter, c + at, &points, colour);
             }
         }
         Icon::Warning => {

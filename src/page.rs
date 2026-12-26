@@ -7,7 +7,7 @@
 
 #![allow(deprecated)]
 
-use crate::app::{self, App, OPEN_TIME, Tab, open_url, shorten, slant_button, spaced, spaced_width};
+use crate::app::{self, App, OPEN_TIME, Tab, Version, open_url, shorten, slant_button, spaced, spaced_width};
 use crate::catalog::{self, Project};
 use crate::detect::{self, Store};
 use crate::games::Credit;
@@ -449,10 +449,16 @@ fn action_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &The
         related(app, ui, project, theme);
         return;
     };
-    if !game.psp_disc.is_empty() && version_tabs(app, ui, project, theme) {
-        psp_panel(app, ui, project, game, theme);
-        related(app, ui, project, theme);
-        return;
+    match version_tabs(app, ui, project, game, theme) {
+        Version::Pc => {}
+        other => {
+            match (other, game.remake) {
+                (Version::Remake, Some(remake)) => remake_panel(app, ui, project, remake, theme),
+                _ => psp_panel(app, ui, project, game, theme),
+            }
+            related(app, ui, project, theme);
+            return;
+        }
     }
     let release = app.release(project);
     let state = app.games.get(game.project);
@@ -628,20 +634,31 @@ fn voices_row(app: &mut App, ui: &mut egui::Ui, project: &Project, folder: Optio
     }
 }
 
-/// The versions of a game, one tab each: the PC's (its patch, its voices), the PSP's. Whether the PSP's is chosen.
-fn version_tabs(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &Theme) -> bool {
-    let chosen = app.page.as_ref().is_some_and(|page| page.psp);
-    let mut wanted = chosen;
+/// The versions of a game, one tab each: the PC's (its patch, its voices), the PSP's, the remake's. The one chosen.
+fn version_tabs(app: &mut App, ui: &mut egui::Ui, project: &Project, game: &crate::games::Game, theme: &Theme) -> Version {
+    let mut tabs = vec![(Version::Pc, Icon::Computer, 19.0, "PC")];
+    if !game.psp_disc.is_empty() {
+        tabs.push((Version::Psp, Icon::Psp, 32.0, "PSP"));
+    }
+    if game.remake.is_some() {
+        tabs.push((Version::Remake, Icon::Gleam, 19.0, "REMAKE"));
+    }
+    if tabs.len() == 1 {
+        return Version::Pc;
+    }
+    let chosen = app.page.as_ref().map(|page| page.version).unwrap_or(Version::Pc);
+    let place = tabs.iter().position(|(version, ..)| *version == chosen).unwrap_or(0);
+    let mut wanted = tabs[place].0;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
-    let slide = ui.ctx().animate_bool_with_time(Id::new(("version", &project.id)), chosen, if app.reduced { 0.0 } else { 0.18 });
-    let half = rect.width() / 2.0;
-    let plate = Rect::from_min_size(rect.min + vec2(half * slide, 0.0), vec2(half, rect.height()));
+    let slide = ui.ctx().animate_value_with_time(Id::new(("version", &project.id)), place as f32, if app.reduced { 0.0 } else { 0.18 });
+    let share = rect.width() / tabs.len() as f32;
+    let plate = Rect::from_min_size(rect.min + vec2(share * slide, 0.0), vec2(share, rect.height()));
     fill(ui.painter(), &slanted(rect, SLANT), alpha(theme.accent, 0.12));
     fill(ui.painter(), &slanted(plate, SLANT), theme.accent);
-    for (psp, icon, size, label) in [(false, Icon::Computer, 19.0, "PC"), (true, Icon::Psp, 32.0, "PSP")] {
-        let spot = Rect::from_min_size(rect.min + vec2(if psp { half } else { 0.0 }, 0.0), vec2(half, rect.height()));
-        let response = ui.interact(spot, Id::new(("version", &project.id, psp)), Sense::click());
-        let on = if psp { slide } else { 1.0 - slide };
+    for (index, (version, icon, size, label)) in tabs.into_iter().enumerate() {
+        let spot = Rect::from_min_size(rect.min + vec2(share * index as f32, 0.0), vec2(share, rect.height()));
+        let response = ui.interact(spot, Id::new(("version", &project.id, version)), Sense::click());
+        let on = clamp01(1.0 - (slide - index as f32).abs());
         let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
         let colour = mix(alpha(theme.ink, 0.7 + 0.3 * hover), theme.bg, on);
         let font = motion::semibold(15.0);
@@ -653,14 +670,123 @@ fn version_tabs(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &The
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         if response.clicked() {
-            wanted = psp;
+            wanted = version;
         }
     }
-    if wanted != chosen && let Some(page) = &mut app.page {
-        page.psp = wanted;
+    if let Some(page) = &mut app.page {
+        page.version = wanted;
     }
     ui.add_space(20.0);
     wanted
+}
+
+/// The remake: our files laid in its folder, as the PC version's patch is.
+fn remake_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, remake: &'static crate::games::Game, theme: &Theme) {
+    let release = app.other_release(remake, crate::remake::CHANNEL, ui.ctx());
+    let state = app.remake(remake);
+    if let Some(Ok(Some(release))) = &release
+        && release.test
+        && !release.warning.trim().is_empty()
+    {
+        disclaimer(ui, theme, release.warning.trim());
+        ui.add_space(14.0);
+    }
+    let ours = app.job.as_ref().filter(|job| job.kind.version() == Version::Remake && job.project == project.id).map(|job| job.shared.clone());
+    if let Some(shared) = ours {
+        job_progress(app, ui, theme);
+        let (cancelled, cancellable) = {
+            let progress = shared.lock().unwrap();
+            (progress.cancel, progress.cancellable)
+        };
+        if cancellable && !cancelled && link(ui, "Annuler", theme.muted).clicked() {
+            shared.lock().unwrap().cancel = true;
+        }
+    } else {
+        let latest = match (&release, &state.installed) {
+            (Some(Ok(Some(release))), Some((tag, _))) => release.tag == *tag,
+            (Some(Ok(None)), Some(_)) => true,
+            _ => false,
+        };
+        let label = match &release {
+            _ if app.job.is_some() => "INSTALLATION EN COURS",
+            _ if state.folder.is_none() => "CHOISIR LE DOSSIER",
+            _ if latest => "JOUER",
+            None => "RECHERCHE…",
+            Some(Err(_)) => "SERVEUR INJOIGNABLE",
+            Some(Ok(None)) => "PAS ENCORE PUBLIÉ",
+            Some(Ok(Some(_))) if state.installed.is_some() => "METTRE À JOUR",
+            Some(Ok(Some(_))) => "INSTALLER",
+        };
+        let ready = matches!(label, "CHOISIR LE DOSSIER" | "JOUER" | "METTRE À JOUR" | "INSTALLER");
+        let at = ui.cursor().min;
+        ui.allocate_exact_size(vec2(10.0, 56.0), Sense::hover());
+        let painter = ui.painter().clone();
+        if slant_button(ui, &painter, Id::new(("remake", &project.id)), at, label, theme, ready, 1.0, app.now) {
+            match (label, &release) {
+                ("CHOISIR LE DOSSIER", _) => choose_remake(app, project, remake),
+                ("JOUER", _) => {
+                    if let Some((folder, store)) = &state.folder {
+                        launch(remake, folder, *store);
+                    }
+                }
+                (_, Some(Ok(Some(release)))) => app.start_remake(ui.ctx(), project, Some(release.clone())),
+                _ => {}
+            }
+        }
+        if let Some(outcome) = app.outcomes.get(&project.id).filter(|outcome| outcome.kind.version() == Version::Remake) {
+            ui.add_space(6.0);
+            ui.label(RichText::new(&outcome.text).size(13.0).color(if outcome.ok { mix(theme.accent, theme.ink, 0.4) } else { RED }));
+        }
+    }
+    ui.add_space(12.0);
+    let busy = app.job.is_some();
+    let (mut open_folder, mut change_folder, mut uninstall) = (false, false, false);
+    ui.horizontal(|ui| {
+        open_folder = icon_button(ui, Icon::Folder, "Ouvrir le dossier du jeu", state.folder.is_some(), theme);
+        change_folder = icon_button(ui, Icon::FolderEdit, "Choisir le dossier du jeu", !busy, theme);
+        uninstall = icon_button(ui, Icon::Trash, "Désinstaller le patch", state.installed.is_some() && !busy, theme);
+    });
+    if let Some((path, _)) = &state.folder {
+        ui.label(RichText::new(shorten(&path.display().to_string(), 60)).size(12.0).color(alpha(theme.muted, 0.8)));
+        if open_folder {
+            app::open_folder(path);
+        }
+    }
+    if change_folder {
+        choose_remake(app, project, remake);
+    }
+    if uninstall {
+        let now = app.now;
+        if let Some(page) = &mut app.page {
+            page.confirm = Some(now);
+        }
+    }
+    let Some(Ok(Some(release))) = release else { return };
+    ui.add_space(26.0);
+    ui.label(RichText::new(if release.test { "VERSION DE TEST" } else { "DERNIÈRE VERSION" }).font(motion::semibold(13.0)).color(theme.muted));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover());
+    motion::shadowed(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, &release.date(), motion::display(48.0), theme.accent, alpha(theme.accent2, 0.7), 3.4);
+    ui.style_mut().text_styles.insert(egui::TextStyle::Body, motion::body(17.0));
+    egui::Grid::new(("remake-facts", &project.id)).num_columns(2).spacing([18.0, 7.0]).show(ui, |ui| {
+        ui.label(RichText::new("Jeu").color(theme.muted));
+        ui.label(remake.name);
+        ui.end_row();
+        ui.label(RichText::new("Taille").color(theme.muted));
+        ui.label(format!("{} Mo", release.size.div_ceil(1_000_000)));
+        ui.end_row();
+    });
+}
+
+fn choose_remake(app: &mut App, project: &Project, remake: &'static crate::games::Game) {
+    let Some(chosen) = crate::folder::pick(&format!("Dossier de {}", remake.name)) else { return };
+    if detect::is_game(remake, &chosen) {
+        let installed = crate::remake::installed(&chosen);
+        app.remakes.insert(remake.project, app::RemakeState { folder: Some((chosen, Store::Manual)), installed });
+        app.outcomes.remove(&project.id);
+    } else {
+        let text = format!("Ce dossier n'est pas celui de {} (il n'y a pas de {}).", remake.name, remake.marker);
+        app.outcomes.insert(project.id.clone(), app::Outcome { ok: false, text, at: app.now - 10.0, kind: app::JobKind::Remake });
+    }
 }
 
 /// A warning in its amber frame.
@@ -679,7 +805,7 @@ fn disclaimer(ui: &mut egui::Ui, theme: &Theme, text: &str) {
 
 /// The PSP version: the player's ISO gets a French copy.
 fn psp_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, game: &'static crate::games::Game, theme: &Theme) {
-    let release = app.psp_release(game, ui.ctx());
+    let release = app.other_release(game, crate::psp::CHANNEL, ui.ctx());
     // A test version's disclaimer, as written on the platform.
     if let Some(Ok(Some(release))) = &release
         && release.test
@@ -688,7 +814,7 @@ fn psp_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, game: &'static
         disclaimer(ui, theme, release.warning.trim());
         ui.add_space(14.0);
     }
-    let ours = app.job.as_ref().filter(|job| matches!(job.kind, app::JobKind::Psp | app::JobKind::PspVoices) && job.project == project.id).map(|job| job.shared.clone());
+    let ours = app.job.as_ref().filter(|job| job.kind.version() == Version::Psp && job.project == project.id).map(|job| job.shared.clone());
     if let Some(shared) = ours {
         job_progress(app, ui, theme);
         let cancelled = shared.lock().unwrap().cancel;
@@ -710,7 +836,7 @@ fn psp_panel(app: &mut App, ui: &mut egui::Ui, project: &Project, game: &'static
         if slant_button(ui, &painter, Id::new(("psp", &project.id)), at, label, theme, ready, 1.0, app.now) {
             pick_floppies(app, ui.ctx(), project);
         }
-        if let Some(outcome) = app.outcomes.get(&project.id).filter(|outcome| matches!(outcome.kind, app::JobKind::Psp | app::JobKind::PspVoices)) {
+        if let Some(outcome) = app.outcomes.get(&project.id).filter(|outcome| outcome.kind.version() == Version::Psp) {
             ui.add_space(6.0);
             ui.label(RichText::new(&outcome.text).size(13.0).color(if outcome.ok { mix(theme.accent, theme.ink, 0.4) } else { RED }));
         }
@@ -817,8 +943,8 @@ pub fn pick_floppies(app: &mut App, _context: &egui::Context, _project: &Project
 /// independent, so the patch runs with those the player has.
 fn floppies_dialog(app: &mut App, context: &egui::Context, screen: Rect, project: &Project, theme: &Theme) {
     let Some(opened) = app.page.as_ref().and_then(|page| page.floppies.as_ref()).map(|(opened, _)| *opened) else { return };
-    let iso = match project.game.filter(|_| app.page.as_ref().is_some_and(|page| page.psp)) {
-        Some(game) => match app.psp_release(game, context) {
+    let iso = match project.game.filter(|_| app.page.as_ref().is_some_and(|page| page.version == Version::Psp)) {
+        Some(game) => match app.other_release(game, crate::psp::CHANNEL, context) {
             Some(Ok(Some(release))) => Some(release),
             _ => return,
         },
@@ -1059,7 +1185,7 @@ fn install_control(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &
     let installed = state.map(|state| state.installed.clone()).unwrap_or(Installed::Nothing);
     let has_folder = state.is_some_and(|state| state.folder.is_some());
     let interrupted = state.is_some_and(|state| state.interrupted);
-    let ours = app.job.as_ref().filter(|job| job.project == project.id && !matches!(job.kind, app::JobKind::Psp | app::JobKind::PspVoices)).map(|job| {
+    let ours = app.job.as_ref().filter(|job| job.project == project.id && job.kind.version() == Version::Pc).map(|job| {
         let progress = job.shared.lock().unwrap();
         let step = if progress.cancel { "Annulation".to_string() } else { progress.step.clone() };
         (step, progress.detail.clone(), progress.fraction(), job.kind)
@@ -1070,7 +1196,7 @@ fn install_control(app: &mut App, ui: &mut egui::Ui, project: &Project, theme: &
         progress.cancellable && !progress.cancel
     });
     let other = app.job.is_some() && ours.is_none();
-    let outcome = app.outcomes.get(&project.id).filter(|outcome| !matches!(outcome.kind, app::JobKind::Psp | app::JobKind::PspVoices)).map(|outcome| (outcome.ok, outcome.text.clone(), outcome.at, outcome.kind));
+    let outcome = app.outcomes.get(&project.id).filter(|outcome| outcome.kind.version() == Version::Pc).map(|outcome| (outcome.ok, outcome.text.clone(), outcome.at, outcome.kind));
     let since_outcome = outcome.as_ref().map(|(_, _, at, _)| (app.now - at) as f32).unwrap_or(99.0);
     let celebrating = matches!(outcome, Some((true, ..))) && since_outcome < 1.9 && !app.reduced;
     if celebrating {
@@ -1267,11 +1393,15 @@ fn phase_of(step: &str, kind: app::JobKind) -> String {
 pub fn play(app: &App, project: &Project) {
     let Some(game) = project.game else { return };
     let Some((folder, store)) = app.games.get(game.project).and_then(|state| state.folder.clone()) else { return };
+    launch(game, &folder, store);
+}
+
+fn launch(game: &crate::games::Game, folder: &std::path::Path, store: Store) {
     // Through Steam when it is Steam's (and always under Linux: the game runs in Proton).
     if store == Store::Steam || !cfg!(windows) {
         open_url(&format!("steam://rungameid/{}", game.steam_id));
     } else {
-        let _ = std::process::Command::new(folder.join(game.exe)).current_dir(&folder).spawn();
+        let _ = std::process::Command::new(folder.join(game.exe)).current_dir(folder).spawn();
     }
 }
 
@@ -1530,7 +1660,10 @@ fn confirm_dialog(app: &mut App, context: &egui::Context, screen: Rect, project:
         let clip = painter.with_clip_rect(shown);
         spaced(&clip, panel.min + vec2(36.0, 44.0), "DÉSINSTALLER LE PATCH ?", &motion::display(28.0), alpha(theme.ink, text), 1.4);
         let galley = clip.layout(
-            format!("Les fichiers anglais d'origine de {} seront remis en place. Vous pourrez réinstaller le patch à tout moment.", project.title),
+            match project.game.and_then(|game| game.remake).filter(|_| app.page.as_ref().is_some_and(|page| page.version == Version::Remake)) {
+                Some(remake) => format!("{} redeviendra comme avant le patch. Vous pourrez le réinstaller à tout moment.", remake.name),
+                None => format!("Les fichiers anglais d'origine de {} seront remis en place. Vous pourrez réinstaller le patch à tout moment.", project.title),
+            },
             motion::body(15.0),
             alpha(theme.muted, text),
             panel.width() - 72.0,
@@ -1561,7 +1694,11 @@ fn confirm_dialog(app: &mut App, context: &egui::Context, screen: Rect, project:
         }
         if yes {
             let index = app.page.as_ref().map(|page| page.project).unwrap_or(0);
-            app.start(context, index, app::JobKind::Uninstall);
+            if app.page.as_ref().is_some_and(|page| page.version == Version::Remake) {
+                app.start_remake(context, project, None);
+            } else {
+                app.start(context, index, app::JobKind::Uninstall);
+            }
         }
     }
 }

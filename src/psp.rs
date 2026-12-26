@@ -146,17 +146,19 @@ fn plans(text: &str) -> Result<Vec<Plan>, String> {
     })
 }
 
-fn url(project: &str) -> String {
-    format!("{}?project={project}&channel=psp", patch::api())
+pub const CHANNEL: &str = "psp";
+
+fn url(project: &str, channel: &str) -> String {
+    format!("{}?project={project}&channel={channel}", patch::api())
 }
 
-fn asset(project: &str, release: &Release, name: &str) -> String {
-    format!("{}&tag={}&asset={name}", url(project), release.tag)
+pub fn asset(project: &str, channel: &str, release: &Release, name: &str) -> String {
+    format!("{}&tag={}&asset={name}", url(project, channel), release.tag)
 }
 
-/// The PSP patch the platform serves for a project; None when there is none.
-pub fn release(project: &str) -> Result<Option<Release>, String> {
-    let response = ureq::get(&url(project)).header("User-Agent", "InstallateurLiberlNews").config().http_status_as_error(false).build().call();
+/// The PSP or remake patch the platform serves for a project; None when there is none.
+pub fn release(project: &str, channel: &str) -> Result<Option<Release>, String> {
+    let response = ureq::get(&url(project, channel)).header("User-Agent", "InstallateurLiberlNews").config().http_status_as_error(false).build().call();
     let response = response.map_err(|error| error.to_string())?;
     if matches!(response.status().as_u16(), 400 | 404) {
         return Ok(None);
@@ -166,8 +168,10 @@ pub fn release(project: &str) -> Result<Option<Release>, String> {
     }
     let text = response.into_body().read_to_string().map_err(|error| error.to_string())?;
     let mut release: Release = serde_json::from_str(&text).map_err(|error| error.to_string())?;
-    let plans = plans(&patch::download_text(&asset(project, &release, "psp.json"))?)?;
-    release.discs = plans.into_iter().map(|plan| Disc { id: plan.jeu, sha1: plan.sha1.to_lowercase() }).collect();
+    if channel == CHANNEL {
+        let plans = plans(&patch::download_text(&asset(project, channel, &release, "psp.json"))?)?;
+        release.discs = plans.into_iter().map(|plan| Disc { id: plan.jeu, sha1: plan.sha1.to_lowercase() }).collect();
+    }
     Ok(Some(release))
 }
 
@@ -203,7 +207,7 @@ pub fn install(project: &str, release: &Release, isos: &[(PathBuf, usize)], prog
         let steps = isos.len() + 1;
         stage(progress, 0, steps);
         let archive = work.join("psp.zip");
-        patch::download(&asset(project, release, &release.name), &archive, release.size, "patch PSP", progress)?;
+        patch::download(&asset(project, CHANNEL, release, &release.name), &archive, release.size, "patch PSP", progress)?;
         if !release.sha256.is_empty() && patch::sha256(&archive) != release.sha256 {
             return Err("Le patch téléchargé est abîmé : réessayez.".to_string());
         }

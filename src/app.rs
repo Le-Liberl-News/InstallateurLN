@@ -83,7 +83,7 @@ pub struct Page {
     pub tab_changed: f64,
     pub tab_direction: f32,
     /// The version of the game its column shows (page.rs, version_tabs).
-    pub psp: bool,
+    pub version: Version,
     pub opened: f64,
     pub scroll: f32,
     pub scroll_target: f32,
@@ -109,6 +109,21 @@ pub struct Page {
     pub checking: Vec<crate::psp::Checking>,
 }
 
+/// The versions of a game, one tab each in its page's column.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Version {
+    Pc,
+    Psp,
+    Remake,
+}
+
+/// Where a game's remake is on this computer, and the patch installed there (its tag, its number).
+#[derive(Clone, Default)]
+pub struct RemakeState {
+    pub folder: Option<(PathBuf, Store)>,
+    pub installed: Option<(String, String)>,
+}
+
 /// What a job does (its progress and its success say it).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum JobKind {
@@ -123,6 +138,19 @@ pub enum JobKind {
     Psp,
     /// Optional PSP voice pack (fc_voice.pak / sc_voice.pak) adapted from the PC voices.
     PspVoices,
+    Remake,
+    RemoveRemake,
+}
+
+impl JobKind {
+    /// The version of the game it works on: its progress and its outcome show in that tab.
+    pub fn version(self) -> Version {
+        match self {
+            JobKind::Psp | JobKind::PspVoices => Version::Psp,
+            JobKind::Remake | JobKind::RemoveRemake => Version::Remake,
+            _ => Version::Pc,
+        }
+    }
 }
 
 pub struct Job {
@@ -158,8 +186,10 @@ pub struct App {
     pub images: Images,
     pub games: HashMap<&'static str, GameState>,
     pub voices: HashMap<&'static str, Slot<Result<Option<crate::voices::VoiceRelease>, String>>>,
-    /// The PSP versions' patches, asked for when their page first shows them.
-    pub psp: HashMap<&'static str, Slot<Result<Option<crate::psp::Release>, String>>>,
+    /// The PSP and remake patches, asked for when their tab first shows them.
+    pub others: HashMap<(&'static str, &'static str), Slot<Result<Option<crate::psp::Release>, String>>>,
+    /// The remakes, looked for when their tab first shows.
+    pub remakes: HashMap<&'static str, RemakeState>,
     /// The retro games' patches PatchRetro serves (asked for at start).
     pub retro: HashMap<String, Slot<Result<crate::retro::Recipe, String>>>,
     pub reviews: HashMap<String, Slot<Reviews>>,
@@ -268,7 +298,8 @@ impl App {
             images: Images::new(),
             games,
             voices,
-            psp: HashMap::new(),
+            others: HashMap::new(),
+            remakes: HashMap::new(),
             retro,
             reviews: HashMap::new(),
             mode: Mode::Discover,
@@ -467,7 +498,7 @@ impl App {
             tab: Tab::Overview,
             tab_changed: -10.0,
             tab_direction: 1.0,
-            psp: false,
+            version: Version::Pc,
             opened: self.now,
             scroll: 0.0,
             scroll_target: 0.0,
@@ -527,7 +558,7 @@ impl App {
                 None => Err("Les voix de ce jeu ne sont pas encore disponibles.".into()),
             },
             JobKind::RemoveVoices => crate::voices::uninstall(&folder),
-            JobKind::Floppies | JobKind::Psp | JobKind::PspVoices => Err(String::new()),
+            JobKind::Floppies | JobKind::Psp | JobKind::PspVoices | JobKind::Remake | JobKind::RemoveRemake => Err(String::new()),
         });
     }
 
@@ -562,13 +593,39 @@ impl App {
         });
     }
 
-    /// The PSP patch of a game, asked for once.
-    pub fn psp_release(&mut self, game: &'static Game, context: &egui::Context) -> Option<Result<Option<crate::psp::Release>, String>> {
-        let slot = self.psp.entry(game.project).or_insert_with(|| {
+    /// Where the remake is and what is installed there, looked for once.
+    pub fn remake(&mut self, remake: &'static Game) -> RemakeState {
+        self.remakes
+            .entry(remake.project)
+            .or_insert_with(|| {
+                let folder = detect::find(remake);
+                let installed = folder.as_ref().and_then(|(path, _)| crate::remake::installed(path));
+                RemakeState { folder, installed }
+            })
+            .clone()
+    }
+
+    /// Lays the remake's patch in its folder, or takes it away (no release).
+    pub fn start_remake(&mut self, context: &egui::Context, project: &Project, release: Option<crate::psp::Release>) {
+        let Some(remake) = project.game.and_then(|game| game.remake) else { return };
+        let Some((folder, _)) = self.remake(remake).folder else { return };
+        let kind = if release.is_some() { JobKind::Remake } else { JobKind::RemoveRemake };
+        let id = project.id.clone();
+        self.spawn(context, project.id.clone(), kind, move |progress| {
+            let Some(release) = release else { return crate::remake::uninstall(&folder) };
+            let message = crate::remake::install(remake.project, &folder, &release, progress)?;
+            crate::catalog::count_download(&format!("{id}-remake"));
+            Ok(message)
+        });
+    }
+
+    /// The PSP or remake patch of a game, asked for once.
+    pub fn other_release(&mut self, game: &'static Game, channel: &'static str, context: &egui::Context) -> Option<Result<Option<crate::psp::Release>, String>> {
+        let slot = self.others.entry((game.project, channel)).or_insert_with(|| {
             let slot: Slot<Result<Option<crate::psp::Release>, String>> = Arc::default();
             let (inner, context) = (slot.clone(), context.clone());
             std::thread::spawn(move || {
-                *inner.lock().unwrap() = Some(crate::psp::release(game.project));
+                *inner.lock().unwrap() = Some(crate::psp::release(game.project, channel));
                 context.request_repaint();
             });
             slot
@@ -710,6 +767,9 @@ impl App {
                         state.interrupted = patch::interrupted(folder);
                     }
                 }
+            }
+            for state in self.remakes.values_mut().filter(|_| kind.version() == Version::Remake) {
+                state.installed = state.folder.as_ref().and_then(|(path, _)| crate::remake::installed(path));
             }
             let (ok, text) = match result {
                 Ok(text) => (true, text),

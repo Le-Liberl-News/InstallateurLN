@@ -16,6 +16,7 @@ mod page;
 mod patch;
 mod psp;
 mod psp_voices;
+mod remake;
 mod retro;
 mod reviews;
 mod theme;
